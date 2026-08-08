@@ -57,9 +57,11 @@ class WindowsServiceBackend(ServiceBackend):
             win32service.SERVICE_STOP_PENDING: ServiceStatus.STOP_PENDING,
         }
         mapped_status = state_map.get(state, ServiceStatus.UNKNOWN)
-        pid = status.get("ProcessId") or None
-        if mapped_status != ServiceStatus.RUNNING:
+        raw_pid = status.get("ProcessId") or None
+        if mapped_status in (ServiceStatus.STOPPED, ServiceStatus.NOT_INSTALLED, ServiceStatus.UNKNOWN):
             pid = None
+        else:
+            pid = raw_pid
         return ServiceInfo(name=name, status=mapped_status, pid=pid)
 
     def start(self, name: str) -> None:

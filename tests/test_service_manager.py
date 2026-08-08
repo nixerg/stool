@@ -72,6 +72,7 @@ def test_query_status_pending_states(fake_win32):
     info = backend.query_status("Spooler")
 
     assert info.status == ServiceStatus.STOP_PENDING
+    assert info.pid == 4210
 
 
 def test_query_status_not_installed(fake_win32):
