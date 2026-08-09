@@ -1,0 +1,9 @@
+{
+  "kill_timeout_seconds": 30,
+  "poll_interval_seconds": 2,
+  "log_file": "service_control.log",
+  "services": [
+    { "name": "Spooler", "display_name": "Print Spooler" },
+    { "name": "W32Time", "display_name": "Windows Time" }
+  ]
+}
