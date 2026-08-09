@@ -1,9 +1,11 @@
 import os
+import threading
+
 import pytest
 
 QT_AVAILABLE = True
 try:
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication, QHeaderView, QMessageBox
 except Exception:
     QT_AVAILABLE = False
 
@@ -170,6 +172,84 @@ def test_not_installed_service_disables_row_buttons(qtbot):
     for object_name in ("stop_button", "start_button", "restart_button"):
         button = actions_widget.findChild(object, object_name)
         assert button.isEnabled() is False
+
+
+def test_row_action_disables_bulk_buttons_until_it_finishes(qtbot):
+    """Row actions and bulk actions must be mutually exclusive in both directions,
+    otherwise two workers can drive the same service concurrently."""
+    from ui.main_window import MainWindow
+
+    release = threading.Event()
+
+    class BlockingController(StubController):
+        def stop_service(self, svc):
+            release.wait(5)
+            return super().stop_service(svc)
+
+    controller = BlockingController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    stop_button = window.table.cellWidget(0, 3).findChild(object, "stop_button")
+    stop_button.click()
+
+    assert window.stop_all_button.isEnabled() is False
+    assert window.start_all_button.isEnabled() is False
+    assert window.restart_all_button.isEnabled() is False
+
+    release.set()
+
+    qtbot.waitUntil(lambda: window.stop_all_button.isEnabled(), timeout=5000)
+    assert window.start_all_button.isEnabled() is True
+    assert window.restart_all_button.isEnabled() is True
+
+
+def test_bulk_buttons_stay_disabled_while_another_row_action_is_in_flight(qtbot):
+    from ui.main_window import MainWindow
+
+    release = threading.Event()
+
+    class BlockingController(StubController):
+        def stop_service(self, svc):
+            if svc.name == "MyCustomSvc":
+                release.wait(5)
+            return super().stop_service(svc)
+
+    controller = BlockingController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    window.table.cellWidget(1, 3).findChild(object, "stop_button").click()
+    window.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+
+    # Row 0 finishes immediately, but row 1 is still running: bulk stays disabled.
+    qtbot.waitUntil(lambda: "Spooler" not in window._busy_services, timeout=5000)
+    assert window.stop_all_button.isEnabled() is False
+
+    release.set()
+    qtbot.waitUntil(lambda: window.stop_all_button.isEnabled(), timeout=5000)
+
+
+def test_close_event_does_not_crash_with_workers_running(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+
+    window.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+    window.close()
+
+    assert window.isVisible() is False
+
+
+def test_actions_column_resizes_to_contents(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.table.horizontalHeader().sectionResizeMode(3) == QHeaderView.ResizeMode.ResizeToContents
 
 
 def test_status_column_color_matches_status(qtbot):

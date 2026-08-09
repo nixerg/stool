@@ -32,6 +32,9 @@ _STATUS_COLORS = {
 
 _NAME_COL, _PID_COL, _STATUS_COL, _ACTIONS_COL = 0, 1, 2, 3
 
+# How long to wait for each in-flight worker thread to finish on window close.
+_WORKER_SHUTDOWN_WAIT_MS = 3000
+
 
 class MainWindow(QMainWindow):
     def __init__(self, app_config: AppConfig, controller: ServiceController, log_emitter: QtLogEmitter, parent=None):
@@ -63,6 +66,9 @@ class MainWindow(QMainWindow):
         self.table = QTableWidget(len(self._services), 4)
         self.table.setHorizontalHeaderLabels(["Service Name", "PID", "Status", "Actions"])
         self.table.horizontalHeader().setSectionResizeMode(_NAME_COL, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(
+            _ACTIONS_COL, QHeaderView.ResizeMode.ResizeToContents
+        )
         self.table.verticalHeader().setVisible(False)
         layout.addWidget(self.table)
 
@@ -142,6 +148,9 @@ class MainWindow(QMainWindow):
         svc = self._services[row]
         self._busy_services.add(svc.name)
         self._set_row_buttons_enabled(row, False)
+        # Row and bulk actions are mutually exclusive: a bulk action started now
+        # would drive this same service concurrently with the row action.
+        self._set_bulk_buttons_enabled(False)
 
         action_func = {
             "stop": lambda: self._controller.stop_service(svc),
@@ -158,14 +167,16 @@ class MainWindow(QMainWindow):
     def _on_row_action_finished(self, row: int, svc: ServiceConfig, result: ActionResult) -> None:
         self._busy_services.discard(svc.name)
         self._set_row_buttons_enabled(row, True)
+        if not self._busy_services:
+            # Only re-enable bulk once no other row action is still in flight.
+            self._set_bulk_buttons_enabled(True)
         self._start_poll()
 
     def _on_bulk_clicked(self, action: str) -> None:
-        verb = {"stop": "stop", "start": "start", "restart": "restart"}[action]
         reply = QMessageBox.question(
             self,
             "Confirm",
-            f"This will {verb} {len(self._services)} services. Continue?",
+            f"This will {action} {len(self._services)} services. Continue?",
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -196,3 +207,15 @@ class MainWindow(QMainWindow):
         self._busy_services.clear()
         self._set_bulk_buttons_enabled(True)
         self._start_poll()
+
+    def closeEvent(self, event) -> None:
+        """Give in-flight worker threads a chance to finish before the window (and
+        its references to them) go away — otherwise Qt aborts with
+        'QThread: Destroyed while thread is still running'."""
+        self._poll_timer.stop()
+        if self._poll_worker is not None and self._poll_worker.isRunning():
+            self._poll_worker.wait(_WORKER_SHUTDOWN_WAIT_MS)
+        for worker in list(self._workers):
+            if worker.isRunning():
+                worker.wait(_WORKER_SHUTDOWN_WAIT_MS)
+        event.accept()
