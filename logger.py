@@ -24,7 +24,7 @@ def setup_logging(log_file: str) -> QtLogEmitter:
 
     formatter = logging.Formatter("%(asctime)s  %(message)s", datefmt="%H:%M:%S")
 
-    file_handler = logging.FileHandler(log_file)
+    file_handler = logging.FileHandler(log_file, encoding="utf-8")
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
 

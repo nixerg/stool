@@ -34,6 +34,19 @@ administrator, since controlling services requires admin rights.
 Use `--config <path>` to point at a config file other than `config.json` in
 the current directory.
 
+## ⚠️ Force-kill safety
+
+If a service doesn't stop gracefully within `kill_timeout_seconds`, the app
+force-kills its process by PID. Many built-in Windows services don't run in
+their own process — they share a single `svchost.exe` host process with other,
+unrelated services, so killing that process would take those services down too.
+
+To avoid that, the app refuses to force-kill any process it detects as
+`svchost.exe`: it reports the stop as failed instead of killing. For such
+services the graceful stop is the only thing that will work, so give them a
+generous `kill_timeout_seconds` (per-service overrides exist for exactly this)
+rather than relying on the force-kill path.
+
 ## Development
 
 ```
