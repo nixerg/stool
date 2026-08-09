@@ -11,20 +11,36 @@ class FakePywintypesError(Exception):
         self.winerror = winerror
 
 
+_FAKE_SCM_HANDLE = object()
+_FAKE_SERVICE_HANDLE = object()
+
+
 @pytest.fixture
 def fake_win32(monkeypatch):
     """Installs fake win32serviceutil/win32service/pywintypes modules into sys.modules
     so WindowsServiceBackend (which imports them lazily) can be exercised without
-    pywin32 actually being installed."""
+    pywin32 actually being installed.
+
+    query_status opens an SCM handle, opens a service handle via SmartOpenService,
+    calls win32service.QueryServiceStatusEx(handle) and closes both handles, so the
+    fakes mirror that call shape. Opened/closed handles are recorded so tests can
+    assert handles don't leak."""
+    closed_handles = []
+
     fake_win32service = types.SimpleNamespace(
         SERVICE_STOPPED=1,
         SERVICE_START_PENDING=2,
         SERVICE_STOP_PENDING=3,
         SERVICE_RUNNING=4,
+        SERVICE_QUERY_STATUS=0x0004,
+        SC_MANAGER_CONNECT=0x0001,
+        OpenSCManager=lambda machine, db, access: _FAKE_SCM_HANDLE,
+        QueryServiceStatusEx=None,  # set per-test
+        CloseServiceHandle=closed_handles.append,
     )
     fake_pywintypes = types.SimpleNamespace(error=FakePywintypesError)
     fake_win32serviceutil = types.SimpleNamespace(
-        QueryServiceStatusEx=None,  # set per-test
+        SmartOpenService=lambda hscm, name, access: _FAKE_SERVICE_HANDLE,
         StartService=None,
         StopService=None,
     )
@@ -35,11 +51,12 @@ def fake_win32(monkeypatch):
         win32service=fake_win32service,
         pywintypes=fake_pywintypes,
         win32serviceutil=fake_win32serviceutil,
+        closed_handles=closed_handles,
     )
 
 
 def test_query_status_running(fake_win32):
-    fake_win32.win32serviceutil.QueryServiceStatusEx = lambda name: {
+    fake_win32.win32service.QueryServiceStatusEx = lambda handle: {
         "CurrentState": fake_win32.win32service.SERVICE_RUNNING,
         "ProcessId": 4210,
     }
@@ -51,7 +68,7 @@ def test_query_status_running(fake_win32):
 
 
 def test_query_status_stopped_has_no_pid(fake_win32):
-    fake_win32.win32serviceutil.QueryServiceStatusEx = lambda name: {
+    fake_win32.win32service.QueryServiceStatusEx = lambda handle: {
         "CurrentState": fake_win32.win32service.SERVICE_STOPPED,
         "ProcessId": 0,
     }
@@ -63,7 +80,7 @@ def test_query_status_stopped_has_no_pid(fake_win32):
 
 
 def test_query_status_pending_states(fake_win32):
-    fake_win32.win32serviceutil.QueryServiceStatusEx = lambda name: {
+    fake_win32.win32service.QueryServiceStatusEx = lambda handle: {
         "CurrentState": fake_win32.win32service.SERVICE_STOP_PENDING,
         "ProcessId": 4210,
     }
@@ -76,10 +93,10 @@ def test_query_status_pending_states(fake_win32):
 
 
 def test_query_status_not_installed(fake_win32):
-    def raise_not_found(name):
+    def raise_not_found(hscm, name, access):
         raise fake_win32.pywintypes.error(1060, "OpenService", "service does not exist")
 
-    fake_win32.win32serviceutil.QueryServiceStatusEx = raise_not_found
+    fake_win32.win32serviceutil.SmartOpenService = raise_not_found
 
     backend = WindowsServiceBackend()
     info = backend.query_status("NoSuchService")
@@ -88,14 +105,70 @@ def test_query_status_not_installed(fake_win32):
 
 
 def test_query_status_reraises_other_errors(fake_win32):
-    def raise_other(name):
+    def raise_other(hscm, name, access):
         raise fake_win32.pywintypes.error(5, "OpenService", "access denied")
 
-    fake_win32.win32serviceutil.QueryServiceStatusEx = raise_other
+    fake_win32.win32serviceutil.SmartOpenService = raise_other
 
     backend = WindowsServiceBackend()
     with pytest.raises(fake_win32.pywintypes.error):
         backend.query_status("Spooler")
+
+
+def test_query_status_opens_service_handle_with_query_access(fake_win32):
+    opened = []
+
+    def record_open(hscm, name, access):
+        opened.append((hscm, name, access))
+        return _FAKE_SERVICE_HANDLE
+
+    fake_win32.win32serviceutil.SmartOpenService = record_open
+    fake_win32.win32service.QueryServiceStatusEx = lambda handle: {
+        "CurrentState": fake_win32.win32service.SERVICE_RUNNING,
+        "ProcessId": 4210,
+    }
+
+    backend = WindowsServiceBackend()
+    backend.query_status("Spooler")
+
+    assert opened == [(_FAKE_SCM_HANDLE, "Spooler", fake_win32.win32service.SERVICE_QUERY_STATUS)]
+
+
+def test_query_status_closes_both_handles(fake_win32):
+    fake_win32.win32service.QueryServiceStatusEx = lambda handle: {
+        "CurrentState": fake_win32.win32service.SERVICE_RUNNING,
+        "ProcessId": 4210,
+    }
+
+    backend = WindowsServiceBackend()
+    backend.query_status("Spooler")
+
+    assert fake_win32.closed_handles == [_FAKE_SERVICE_HANDLE, _FAKE_SCM_HANDLE]
+
+
+def test_query_status_closes_handles_when_query_raises(fake_win32):
+    def raise_query(handle):
+        raise fake_win32.pywintypes.error(5, "QueryServiceStatusEx", "access denied")
+
+    fake_win32.win32service.QueryServiceStatusEx = raise_query
+
+    backend = WindowsServiceBackend()
+    with pytest.raises(fake_win32.pywintypes.error):
+        backend.query_status("Spooler")
+
+    assert fake_win32.closed_handles == [_FAKE_SERVICE_HANDLE, _FAKE_SCM_HANDLE]
+
+
+def test_query_status_closes_scm_handle_when_service_not_installed(fake_win32):
+    def raise_not_found(hscm, name, access):
+        raise fake_win32.pywintypes.error(1060, "OpenService", "service does not exist")
+
+    fake_win32.win32serviceutil.SmartOpenService = raise_not_found
+
+    backend = WindowsServiceBackend()
+    backend.query_status("NoSuchService")
+
+    assert fake_win32.closed_handles == [_FAKE_SCM_HANDLE]
 
 
 def test_start_calls_win32_start_service(fake_win32):
@@ -118,6 +191,48 @@ def test_stop_calls_win32_stop_service(fake_win32):
     assert calls == ["Spooler"]
 
 
+def test_start_treats_already_running_as_success(fake_win32):
+    def raise_already_running(name):
+        raise fake_win32.pywintypes.error(1056, "StartService", "service already running")
+
+    fake_win32.win32serviceutil.StartService = raise_already_running
+
+    backend = WindowsServiceBackend()
+    backend.start("Spooler")  # must not raise
+
+
+def test_start_reraises_other_errors(fake_win32):
+    def raise_other(name):
+        raise fake_win32.pywintypes.error(5, "StartService", "access denied")
+
+    fake_win32.win32serviceutil.StartService = raise_other
+
+    backend = WindowsServiceBackend()
+    with pytest.raises(fake_win32.pywintypes.error):
+        backend.start("Spooler")
+
+
+def test_stop_treats_not_active_as_success(fake_win32):
+    def raise_not_active(name):
+        raise fake_win32.pywintypes.error(1062, "StopService", "service has not been started")
+
+    fake_win32.win32serviceutil.StopService = raise_not_active
+
+    backend = WindowsServiceBackend()
+    backend.stop("Spooler")  # must not raise
+
+
+def test_stop_reraises_other_errors(fake_win32):
+    def raise_other(name):
+        raise fake_win32.pywintypes.error(5, "StopService", "access denied")
+
+    fake_win32.win32serviceutil.StopService = raise_other
+
+    backend = WindowsServiceBackend()
+    with pytest.raises(fake_win32.pywintypes.error):
+        backend.stop("Spooler")
+
+
 def test_kill_pid_calls_psutil(monkeypatch):
     killed = []
 
@@ -135,3 +250,53 @@ def test_kill_pid_calls_psutil(monkeypatch):
     backend.kill_pid(4210)
 
     assert killed == [4210, "killed"]
+
+
+class _FakeNoSuchProcess(Exception):
+    pass
+
+
+def _install_fake_psutil(monkeypatch, name_by_pid):
+    class FakeProcess:
+        def __init__(self, pid):
+            if pid not in name_by_pid:
+                raise _FakeNoSuchProcess(pid)
+            self._name = name_by_pid[pid]
+
+        def name(self):
+            return self._name
+
+    fake_psutil = types.SimpleNamespace(Process=FakeProcess, NoSuchProcess=_FakeNoSuchProcess)
+    monkeypatch.setitem(sys.modules, "psutil", fake_psutil)
+
+
+def test_is_shared_host_process_true_for_svchost(monkeypatch):
+    _install_fake_psutil(monkeypatch, {4210: "svchost.exe"})
+
+    backend = WindowsServiceBackend()
+
+    assert backend.is_shared_host_process(4210) is True
+
+
+def test_is_shared_host_process_is_case_insensitive(monkeypatch):
+    _install_fake_psutil(monkeypatch, {4210: "SvcHost.EXE"})
+
+    backend = WindowsServiceBackend()
+
+    assert backend.is_shared_host_process(4210) is True
+
+
+def test_is_shared_host_process_false_for_own_process(monkeypatch):
+    _install_fake_psutil(monkeypatch, {4210: "MyService.exe"})
+
+    backend = WindowsServiceBackend()
+
+    assert backend.is_shared_host_process(4210) is False
+
+
+def test_is_shared_host_process_false_when_process_gone(monkeypatch):
+    _install_fake_psutil(monkeypatch, {})
+
+    backend = WindowsServiceBackend()
+
+    assert backend.is_shared_host_process(9999) is False

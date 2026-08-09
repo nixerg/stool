@@ -32,8 +32,15 @@ class ServiceBackend:
     def kill_pid(self, pid: int) -> None:
         raise NotImplementedError
 
+    def is_shared_host_process(self, pid: int) -> bool:
+        raise NotImplementedError
+
 
 _SERVICE_NOT_FOUND_WINERROR = 1060
+_SERVICE_ALREADY_RUNNING_WINERROR = 1056
+_SERVICE_NOT_ACTIVE_WINERROR = 1062
+
+_SHARED_HOST_PROCESS_NAME = "svchost.exe"
 
 
 class WindowsServiceBackend(ServiceBackend):
@@ -42,12 +49,21 @@ class WindowsServiceBackend(ServiceBackend):
         import win32service
         import pywintypes
 
+        hscm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
         try:
-            status = win32serviceutil.QueryServiceStatusEx(name)
-        except pywintypes.error as exc:
-            if exc.winerror == _SERVICE_NOT_FOUND_WINERROR:
-                return ServiceInfo(name=name, status=ServiceStatus.NOT_INSTALLED, pid=None)
-            raise
+            try:
+                hs = win32serviceutil.SmartOpenService(hscm, name, win32service.SERVICE_QUERY_STATUS)
+            except pywintypes.error as exc:
+                if exc.winerror == _SERVICE_NOT_FOUND_WINERROR:
+                    return ServiceInfo(name=name, status=ServiceStatus.NOT_INSTALLED, pid=None)
+                raise
+
+            try:
+                status = win32service.QueryServiceStatusEx(hs)
+            finally:
+                win32service.CloseServiceHandle(hs)
+        finally:
+            win32service.CloseServiceHandle(hscm)
 
         state = status["CurrentState"]
         state_map = {
@@ -66,12 +82,36 @@ class WindowsServiceBackend(ServiceBackend):
 
     def start(self, name: str) -> None:
         import win32serviceutil
-        win32serviceutil.StartService(name)
+        import pywintypes
+
+        try:
+            win32serviceutil.StartService(name)
+        except pywintypes.error as exc:
+            # Already running is the desired end state, not a failure.
+            if exc.winerror == _SERVICE_ALREADY_RUNNING_WINERROR:
+                return
+            raise
 
     def stop(self, name: str) -> None:
         import win32serviceutil
-        win32serviceutil.StopService(name)
+        import pywintypes
+
+        try:
+            win32serviceutil.StopService(name)
+        except pywintypes.error as exc:
+            # Already stopped is the desired end state, not a failure.
+            if exc.winerror == _SERVICE_NOT_ACTIVE_WINERROR:
+                return
+            raise
 
     def kill_pid(self, pid: int) -> None:
         import psutil
         psutil.Process(pid).kill()
+
+    def is_shared_host_process(self, pid: int) -> bool:
+        import psutil
+
+        try:
+            return psutil.Process(pid).name().lower() == _SHARED_HOST_PROCESS_NAME
+        except psutil.NoSuchProcess:
+            return False
