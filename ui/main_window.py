@@ -1,6 +1,6 @@
 from typing import Dict, List
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -152,6 +152,7 @@ class MainWindow(QMainWindow):
         worker = ActionWorker(action_func)
         worker.action_finished.connect(lambda result: self._on_row_action_finished(row, svc, result))
         self._workers.append(worker)
+        worker.finished.connect(lambda w=worker: self._workers.remove(w) if w in self._workers else None)
         worker.start()
 
     def _on_row_action_finished(self, row: int, svc: ServiceConfig, result: ActionResult) -> None:
@@ -173,6 +174,8 @@ class MainWindow(QMainWindow):
             self._busy_services.add(self._services[row].name)
             self._set_row_buttons_enabled(row, False)
 
+        self._set_bulk_buttons_enabled(False)
+
         action_func = {
             "stop": lambda: self._controller.stop_all(self._services),
             "start": lambda: self._controller.start_all(self._services),
@@ -182,8 +185,14 @@ class MainWindow(QMainWindow):
         worker = ActionWorker(action_func)
         worker.action_finished.connect(self._on_bulk_action_finished)
         self._workers.append(worker)
+        worker.finished.connect(lambda w=worker: self._workers.remove(w) if w in self._workers else None)
         worker.start()
+
+    def _set_bulk_buttons_enabled(self, enabled: bool) -> None:
+        for button in (self.stop_all_button, self.start_all_button, self.restart_all_button):
+            button.setEnabled(enabled)
 
     def _on_bulk_action_finished(self, results: List[ActionResult]) -> None:
         self._busy_services.clear()
+        self._set_bulk_buttons_enabled(True)
         self._start_poll()

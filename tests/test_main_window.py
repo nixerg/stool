@@ -149,3 +149,47 @@ def test_stop_all_button_cancelled_does_not_call_controller(qtbot, monkeypatch):
     window.stop_all_button.click()
 
     assert controller.stop_all_calls == []
+
+
+def test_not_installed_service_disables_row_buttons(qtbot):
+    from ui.main_window import MainWindow
+
+    app_config = make_app_config()
+    controller = StubController()
+    controller.poll_result = {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.NOT_INSTALLED, None),
+    }
+    window = MainWindow(app_config, controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    window.refresh_button.click()
+    qtbot.waitUntil(lambda: window.table.item(1, 2).text() == "Not Installed", timeout=2000)
+
+    actions_widget = window.table.cellWidget(1, 3)
+    for object_name in ("stop_button", "start_button", "restart_button"):
+        button = actions_widget.findChild(object, object_name)
+        assert button.isEnabled() is False
+
+
+def test_status_column_color_matches_status(qtbot):
+    from ui.main_window import MainWindow
+    from ui.main_window import _STATUS_COLORS
+
+    app_config = make_app_config()
+    controller = StubController()
+    controller.poll_result = {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.STOPPED, None),
+    }
+    window = MainWindow(app_config, controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    window.refresh_button.click()
+    qtbot.waitUntil(lambda: window.table.item(0, 2).text() == "Running", timeout=2000)
+
+    running_color = window.table.item(0, 2).foreground().color()
+    stopped_color = window.table.item(1, 2).foreground().color()
+
+    assert running_color == _STATUS_COLORS[ServiceStatus.RUNNING]
+    assert stopped_color == _STATUS_COLORS[ServiceStatus.STOPPED]
