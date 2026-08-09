@@ -27,5 +27,10 @@ class ActionWorker(QThread):
         self._action_func = action_func
 
     def run(self) -> None:
-        result = self._action_func()
+        # Fail closed: an uncaught exception here would kill the thread without ever
+        # emitting, leaving the UI's buttons permanently disabled.
+        try:
+            result = self._action_func()
+        except Exception as exc:
+            result = exc
         self.action_finished.emit(result)

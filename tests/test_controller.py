@@ -8,7 +8,9 @@ from controller import ServiceController, ActionResult
 
 class FakeBackend(ServiceBackend):
     """Test double. `status_sequence[name]` is a list of ServiceInfo popped on
-    each query_status call for that service; the last entry repeats once exhausted."""
+    each query_status call for that service; the last entry repeats once exhausted.
+    An Exception placed in the sequence is raised instead of returned, which lets
+    tests simulate a backend that starts failing part-way through a wait loop."""
 
     def __init__(self):
         self.status_sequence = {}
@@ -16,14 +18,16 @@ class FakeBackend(ServiceBackend):
         self.stop_calls = []
         self.killed_pids = []
         self.raise_on_query = {}
+        self.shared_host_pids = set()
 
     def query_status(self, name):
         if name in self.raise_on_query:
             raise self.raise_on_query[name]
         seq = self.status_sequence[name]
-        if len(seq) > 1:
-            return seq.pop(0)
-        return seq[0]
+        entry = seq.pop(0) if len(seq) > 1 else seq[0]
+        if isinstance(entry, Exception):
+            raise entry
+        return entry
 
     def start(self, name):
         self.start_calls.append(name)
@@ -33,6 +37,9 @@ class FakeBackend(ServiceBackend):
 
     def kill_pid(self, pid):
         self.killed_pids.append(pid)
+
+    def is_shared_host_process(self, pid):
+        return pid in self.shared_host_pids
 
 
 class FakeClock:
@@ -169,6 +176,50 @@ def test_stop_service_uses_per_service_timeout_override():
     # With a 999s default the loop would spin many iterations; with the 1s override
     # and a 5s clock step it kills almost immediately.
     assert backend.killed_pids == [4210]
+
+
+def test_stop_service_query_failure_during_wait_falls_back_to_kill():
+    """If the backend starts erroring mid-wait, stop_service must not propagate the
+    exception; it stops waiting and falls through to the kill path using the last
+    known info."""
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [
+        ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
+        RuntimeError("rpc server unavailable"),
+    ]
+    clock = FakeClock(step=1.0)
+    controller = make_controller(backend, default_kill_timeout=60, clock=clock)
+
+    result = controller.stop_service(SVC)
+
+    assert backend.killed_pids == [4210]
+    assert result.success is True
+
+
+def test_stop_service_query_failure_on_first_query_reports_failure():
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [RuntimeError("access denied")]
+    controller = make_controller(backend)
+
+    result = controller.stop_service(SVC)
+
+    assert backend.killed_pids == []
+    assert result.success is False
+    assert "no PID known" in result.message
+
+
+def test_stop_service_refuses_to_kill_shared_host_process():
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210)]
+    backend.shared_host_pids.add(4210)
+    clock = FakeClock(step=5.0)
+    controller = make_controller(backend, default_kill_timeout=10, clock=clock)
+
+    result = controller.stop_service(SVC)
+
+    assert backend.killed_pids == []
+    assert result.success is False
+    assert "shared host process" in result.message
 
 
 def test_restart_service_stops_then_starts():

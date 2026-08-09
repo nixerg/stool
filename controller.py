@@ -1,6 +1,6 @@
 import time
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List
 
 from config import ServiceConfig
 from service_manager import ServiceBackend, ServiceInfo, ServiceStatus
@@ -72,16 +72,30 @@ class ServiceController:
             return ActionResult(svc.name, "stop", False, str(exc))
 
         deadline = self._time() + timeout
-        info = self._backend.query_status(svc.name)
-        while info.status != ServiceStatus.STOPPED and self._time() < deadline:
-            self._sleep(self._wait_poll_interval)
-            info = self._backend.query_status(svc.name)
+        info = self._query_while_waiting(svc)
+        if info is None:
+            # The very first query failed: nothing is known, so no PID to fall back on.
+            info = ServiceInfo(name=svc.name, status=ServiceStatus.UNKNOWN, pid=None)
+        else:
+            while info.status != ServiceStatus.STOPPED and self._time() < deadline:
+                self._sleep(self._wait_poll_interval)
+                next_info = self._query_while_waiting(svc)
+                if next_info is None:
+                    # Backend is erroring; stop waiting and act on the last known info.
+                    break
+                info = next_info
 
         if info.status == ServiceStatus.STOPPED:
             self._logger.info(f"{svc.display_name}: stopped")
             return ActionResult(svc.name, "stop", True, "stopped")
 
         if info.pid:
+            if self._backend.is_shared_host_process(info.pid):
+                self._logger.error(
+                    f"{svc.display_name}: refused to kill PID {info.pid} — it is a shared host "
+                    f"process (svchost.exe), killing it could affect unrelated services"
+                )
+                return ActionResult(svc.name, "stop", False, "refused to kill shared host process")
             try:
                 self._backend.kill_pid(info.pid)
             except Exception as exc:
@@ -92,6 +106,15 @@ class ServiceController:
 
         self._logger.error(f"{svc.display_name}: did not stop and no PID known, cannot kill")
         return ActionResult(svc.name, "stop", False, "did not stop, no PID known, cannot kill")
+
+    def _query_while_waiting(self, svc: ServiceConfig):
+        """Query status inside the stop wait loop, returning None if the backend
+        raised (logged) so the caller can stop waiting instead of propagating."""
+        try:
+            return self._backend.query_status(svc.name)
+        except Exception as exc:
+            self._logger.error(f"{svc.display_name}: status query failed while waiting: {exc}")
+            return None
 
     def restart_service(self, svc: ServiceConfig) -> ActionResult:
         stop_result = self.stop_service(svc)

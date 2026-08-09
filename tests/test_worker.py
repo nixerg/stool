@@ -57,6 +57,23 @@ def test_action_worker_emits_action_finished_with_callable_result():
     assert received == [expected]
 
 
+def test_action_worker_emits_even_when_action_raises():
+    """A worker whose action raises must still emit action_finished (with the
+    exception as the payload); otherwise the UI never re-enables its buttons."""
+    boom = RuntimeError("unexpected backend explosion")
+
+    def raising_action():
+        raise boom
+
+    worker = ActionWorker(raising_action)
+
+    received = []
+    worker.action_finished.connect(received.append)
+    worker.run()
+
+    assert received == [boom]
+
+
 def test_action_worker_supports_bulk_list_result():
     expected = [ActionResult("A", "stop", True, "stopped"), ActionResult("B", "stop", True, "stopped")]
     worker = ActionWorker(lambda: expected)
