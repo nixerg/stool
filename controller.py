@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List
 
 from config import ServiceConfig
-from service_manager import ServiceBackend, ServiceInfo, ServiceStatus
+from service_manager import InstalledService, ServiceBackend, ServiceInfo, ServiceStatus
 
 
 @dataclass
@@ -50,6 +50,16 @@ class ServiceController:
 
             result[svc.name] = info
         return result
+
+    def list_installed_services(self) -> List[InstalledService]:
+        """Enumerate every service installed on the machine. Unlike poll_all this
+        re-raises: an empty list and a failed enumeration look identical to the
+        caller otherwise, and the dialog needs to tell the user which happened."""
+        try:
+            return self._backend.list_all_services()
+        except Exception as exc:
+            self._logger.error(f"Could not list installed services: {exc}")
+            raise
 
     def start_service(self, svc: ServiceConfig) -> ActionResult:
         self._logger.info(f"{svc.display_name}: start requested")

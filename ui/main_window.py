@@ -3,6 +3,7 @@ from typing import Dict, List
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QDialog,
     QHBoxLayout,
     QHeaderView,
     QMainWindow,
@@ -15,10 +16,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config import AppConfig, ServiceConfig
+from config import AppConfig, ConfigError, ServiceConfig, append_services_to_config
 from controller import ActionResult, ServiceController
 from logger import QtLogEmitter
 from service_manager import ServiceInfo, ServiceStatus
+from ui.add_service_dialog import AddServiceDialog
 from worker import ActionWorker, PollWorker
 
 _STATUS_COLORS = {
@@ -37,11 +39,20 @@ _WORKER_SHUTDOWN_WAIT_MS = 3000
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, app_config: AppConfig, controller: ServiceController, log_emitter: QtLogEmitter, parent=None):
+    def __init__(
+        self,
+        app_config: AppConfig,
+        controller: ServiceController,
+        log_emitter: QtLogEmitter,
+        config_path: str = "config.json",
+        parent=None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("Windows Services Control")
+        self.resize(app_config.window_width, app_config.window_height)
 
         self._app_config = app_config
+        self._config_path = config_path
         self._controller = controller
         self._services = app_config.services
         self._busy_services: set = set()
@@ -63,7 +74,7 @@ class MainWindow(QMainWindow):
         central = QWidget()
         layout = QVBoxLayout(central)
 
-        self.table = QTableWidget(len(self._services), 4)
+        self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Service Name", "PID", "Status", "Actions"])
         self.table.horizontalHeader().setSectionResizeMode(_NAME_COL, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(
@@ -71,6 +82,14 @@ class MainWindow(QMainWindow):
         )
         self.table.verticalHeader().setVisible(False)
         layout.addWidget(self.table)
+
+        add_row = QHBoxLayout()
+        self.add_service_button = QPushButton("+  Add Service")
+        self.add_service_button.setToolTip("Add another Windows service to this list")
+        self.add_service_button.clicked.connect(self._on_add_service_clicked)
+        add_row.addWidget(self.add_service_button)
+        add_row.addStretch()
+        layout.addLayout(add_row)
 
         bulk_row = QHBoxLayout()
         self.stop_all_button = QPushButton("Stop All")
@@ -92,29 +111,70 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
     def _populate_table(self) -> None:
-        for row, svc in enumerate(self._services):
-            self.table.setItem(row, _NAME_COL, QTableWidgetItem(svc.display_name))
-            self.table.setItem(row, _PID_COL, QTableWidgetItem("—"))
-            self.table.setItem(row, _STATUS_COL, QTableWidgetItem(ServiceStatus.UNKNOWN.value))
+        for svc in self._services:
+            self._append_table_row(svc)
 
-            actions_widget = QWidget()
-            actions_layout = QHBoxLayout(actions_widget)
-            actions_layout.setContentsMargins(0, 0, 0, 0)
+    def _append_table_row(self, svc: ServiceConfig) -> None:
+        """Add a row for `svc` at the end of the table. Rows are only ever appended,
+        so the row index captured by the action buttons stays valid."""
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        self.table.setItem(row, _NAME_COL, QTableWidgetItem(svc.display_name))
+        self.table.setItem(row, _PID_COL, QTableWidgetItem("—"))
+        self.table.setItem(row, _STATUS_COL, QTableWidgetItem(ServiceStatus.UNKNOWN.value))
 
-            stop_button = QPushButton("Stop")
-            stop_button.setObjectName("stop_button")
-            start_button = QPushButton("Start")
-            start_button.setObjectName("start_button")
-            restart_button = QPushButton("Restart")
-            restart_button.setObjectName("restart_button")
+        actions_widget = QWidget()
+        actions_layout = QHBoxLayout(actions_widget)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
 
-            stop_button.clicked.connect(lambda _, r=row: self._on_row_action_clicked(r, "stop"))
-            start_button.clicked.connect(lambda _, r=row: self._on_row_action_clicked(r, "start"))
-            restart_button.clicked.connect(lambda _, r=row: self._on_row_action_clicked(r, "restart"))
+        stop_button = QPushButton("Stop")
+        stop_button.setObjectName("stop_button")
+        start_button = QPushButton("Start")
+        start_button.setObjectName("start_button")
+        restart_button = QPushButton("Restart")
+        restart_button.setObjectName("restart_button")
 
-            for button in (stop_button, start_button, restart_button):
-                actions_layout.addWidget(button)
-            self.table.setCellWidget(row, _ACTIONS_COL, actions_widget)
+        stop_button.clicked.connect(lambda _, r=row: self._on_row_action_clicked(r, "stop"))
+        start_button.clicked.connect(lambda _, r=row: self._on_row_action_clicked(r, "start"))
+        restart_button.clicked.connect(lambda _, r=row: self._on_row_action_clicked(r, "restart"))
+
+        for button in (stop_button, start_button, restart_button):
+            actions_layout.addWidget(button)
+        self.table.setCellWidget(row, _ACTIONS_COL, actions_widget)
+
+    def _on_add_service_clicked(self) -> None:
+        dialog = AddServiceDialog(
+            self._controller,
+            {svc.name for svc in self._services},
+            self._app_config.service_list_refresh_seconds,
+            self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._add_services(dialog.services_to_add)
+
+    def _add_services(self, services: List[ServiceConfig]) -> None:
+        known_names = {svc.name for svc in self._services}
+        new_services = [svc for svc in services if svc.name not in known_names]
+        if not new_services:
+            return
+
+        for svc in new_services:
+            self._services.append(svc)
+            self._append_table_row(svc)
+
+        try:
+            append_services_to_config(self._config_path, new_services)
+        except ConfigError as exc:
+            # The services are already live in this session; only the persistence
+            # failed, so warn rather than rolling the addition back.
+            QMessageBox.warning(
+                self,
+                "Could Not Save Config",
+                f"The service was added for this session, but saving it failed: {exc}",
+            )
+
+        self._start_poll()
 
     def _append_log(self, line: str) -> None:
         self.log_view.appendPlainText(line)
@@ -200,7 +260,15 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def _set_bulk_buttons_enabled(self, enabled: bool) -> None:
-        for button in (self.stop_all_button, self.start_all_button, self.restart_all_button):
+        # Add Service is disabled alongside the bulk buttons: a bulk action holds a
+        # reference to the service list, and growing it mid-run would change the set
+        # of services that action is working through.
+        for button in (
+            self.stop_all_button,
+            self.start_all_button,
+            self.restart_all_button,
+            self.add_service_button,
+        ):
             button.setEnabled(enabled)
 
     def _on_bulk_action_finished(self, results: List[ActionResult]) -> None:

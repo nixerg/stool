@@ -2,7 +2,7 @@ import logging
 import pytest
 
 from config import ServiceConfig
-from service_manager import ServiceBackend, ServiceInfo, ServiceStatus
+from service_manager import InstalledService, ServiceBackend, ServiceInfo, ServiceStatus
 from controller import ServiceController, ActionResult
 
 
@@ -19,6 +19,13 @@ class FakeBackend(ServiceBackend):
         self.killed_pids = []
         self.raise_on_query = {}
         self.shared_host_pids = set()
+        self.installed_services = []
+        self.raise_on_list = None
+
+    def list_all_services(self):
+        if self.raise_on_list is not None:
+            raise self.raise_on_list
+        return list(self.installed_services)
 
     def query_status(self, name):
         if name in self.raise_on_query:
@@ -260,3 +267,28 @@ def test_stop_all_processes_sequentially_and_continues_after_failure():
     assert [r.service_name for r in results] == ["A", "B"]
     assert results[0].success is False
     assert results[1].success is True
+
+
+def test_list_installed_services_returns_backend_result():
+    backend = FakeBackend()
+    backend.installed_services = [
+        InstalledService(name="Spooler", display_name="Print Spooler"),
+        InstalledService(name="W32Time", display_name="Windows Time"),
+    ]
+    controller = make_controller(backend)
+
+    result = controller.list_installed_services()
+
+    assert result == backend.installed_services
+
+
+def test_list_installed_services_logs_and_reraises_backend_failure(caplog):
+    backend = FakeBackend()
+    backend.raise_on_list = RuntimeError("access denied")
+    controller = make_controller(backend)
+
+    with caplog.at_level(logging.ERROR, logger="test_controller"):
+        with pytest.raises(RuntimeError, match="access denied"):
+            controller.list_installed_services()
+
+    assert "access denied" in caplog.text

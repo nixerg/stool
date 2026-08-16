@@ -29,8 +29,10 @@ class StubController:
         self.poll_result = {}
         self.stop_calls = []
         self.stop_all_calls = []
+        self.polled_names = []
 
     def poll_all(self, services):
+        self.polled_names = [svc.name for svc in services]
         return dict(self.poll_result)
 
     def stop_service(self, svc):
@@ -76,6 +78,18 @@ def test_table_populated_from_config(qtbot):
     assert window.table.rowCount() == 2
     assert window.table.item(0, 0).text() == "Print Spooler"
     assert window.table.item(1, 0).text() == "My Custom Service"
+
+
+def test_window_starts_at_configured_size(qtbot):
+    from ui.main_window import MainWindow
+
+    app_config = make_app_config()
+    app_config.window_width = 1234
+    app_config.window_height = 876
+    window = MainWindow(app_config, StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert (window.width(), window.height()) == (1234, 876)
 
 
 def test_poll_result_updates_pid_and_status_columns(qtbot):
@@ -273,3 +287,211 @@ def test_status_column_color_matches_status(qtbot):
 
     assert running_color == _STATUS_COLORS[ServiceStatus.RUNNING]
     assert stopped_color == _STATUS_COLORS[ServiceStatus.STOPPED]
+
+
+def write_config_file(tmp_path, service_names=("Spooler", "MyCustomSvc")):
+    import json
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "kill_timeout_seconds": 30,
+        "poll_interval_seconds": 2,
+        "log_file": "unused.log",
+        "services": [{"name": name, "display_name": name} for name in service_names],
+    }))
+    return str(path)
+
+
+def stub_dialog(monkeypatch, services_to_add, accepted=True):
+    """Replaces the dialog MainWindow opens with a fake that returns a fixed
+    outcome. The real dialog has its own tests; this covers the wiring around it."""
+    from PySide6.QtWidgets import QDialog
+    import ui.main_window as main_window_module
+
+    calls = []
+
+    class FakeDialog:
+        def __init__(self, controller, existing_names, refresh_seconds, parent=None):
+            calls.append({
+                "existing_names": set(existing_names),
+                "refresh_seconds": refresh_seconds,
+            })
+            self.services_to_add = list(services_to_add)
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted if accepted else QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(main_window_module, "AddServiceDialog", FakeDialog)
+    return calls
+
+
+def test_add_service_button_is_present_and_enabled(qtbot, tmp_path):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    assert window.add_service_button.isEnabled() is True
+
+
+def test_adding_a_service_appends_a_table_row(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    stub_dialog(monkeypatch, [ServiceConfig(name="W32Time", display_name="Windows Time")])
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.add_service_button.click()
+
+    assert window.table.rowCount() == 3
+    assert window.table.item(2, 0).text() == "Windows Time"
+    assert window.table.item(2, 2).text() == "Unknown"
+
+
+def test_adding_a_service_writes_it_to_the_config_file(qtbot, tmp_path, monkeypatch):
+    import json
+    from ui.main_window import MainWindow
+
+    stub_dialog(monkeypatch, [ServiceConfig(name="W32Time", display_name="Windows Time")])
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+
+    window.add_service_button.click()
+
+    raw = json.loads(open(config_path, encoding="utf-8").read())
+    assert raw["services"][-1] == {"name": "W32Time", "display_name": "Windows Time"}
+
+
+def test_added_service_is_included_in_the_next_poll(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    stub_dialog(monkeypatch, [ServiceConfig(name="W32Time", display_name="Windows Time")])
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.add_service_button.click()
+
+    qtbot.waitUntil(lambda: "W32Time" in controller.polled_names, timeout=2000)
+
+
+def test_added_service_row_has_working_action_buttons(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    stub_dialog(monkeypatch, [ServiceConfig(name="W32Time", display_name="Windows Time")])
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.add_service_button.click()
+    window.table.cellWidget(2, 3).findChild(object, "stop_button").click()
+
+    qtbot.waitUntil(lambda: controller.stop_calls == ["W32Time"], timeout=2000)
+
+
+def test_adding_multiple_services_appends_all_of_them(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    stub_dialog(monkeypatch, [
+        ServiceConfig(name="W32Time", display_name="Windows Time"),
+        ServiceConfig(name="Dhcp", display_name="DHCP Client"),
+    ])
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.add_service_button.click()
+
+    assert window.table.rowCount() == 4
+    assert window.table.item(3, 0).text() == "DHCP Client"
+
+
+def test_cancelled_dialog_adds_nothing(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    stub_dialog(
+        monkeypatch, [ServiceConfig(name="W32Time", display_name="Windows Time")], accepted=False
+    )
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.add_service_button.click()
+
+    assert window.table.rowCount() == 2
+
+
+def test_dialog_is_told_which_services_are_already_controlled(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    calls = stub_dialog(monkeypatch, [])
+    app_config = make_app_config()
+    app_config.service_list_refresh_seconds = 7
+    window = MainWindow(app_config, StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.add_service_button.click()
+
+    assert calls[0]["existing_names"] == {"Spooler", "MyCustomSvc"}
+    assert calls[0]["refresh_seconds"] == 7
+
+
+def test_service_already_controlled_is_not_added_twice(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    stub_dialog(monkeypatch, [ServiceConfig(name="Spooler", display_name="Print Spooler")])
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.add_service_button.click()
+
+    assert window.table.rowCount() == 2
+
+
+def test_config_write_failure_warns_but_keeps_the_service_for_this_session(
+    qtbot, tmp_path, monkeypatch
+):
+    from ui.main_window import MainWindow
+    import ui.main_window as main_window_module
+    from config import ConfigError
+
+    stub_dialog(monkeypatch, [ServiceConfig(name="W32Time", display_name="Windows Time")])
+
+    def boom(path, services):
+        raise ConfigError("config.json is read-only")
+
+    monkeypatch.setattr(main_window_module, "append_services_to_config", boom)
+    warnings = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda *a, **k: warnings.append(a[2]))
+    )
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.add_service_button.click()
+
+    assert window.table.rowCount() == 3
+    assert "read-only" in warnings[0]
+
+
+def test_add_service_button_is_disabled_while_a_row_action_runs(qtbot, tmp_path):
+    from ui.main_window import MainWindow
+
+    release = threading.Event()
+
+    class BlockingController(StubController):
+        def stop_service(self, svc):
+            release.wait(5)
+            return super().stop_service(svc)
+
+    window = MainWindow(
+        make_app_config(), BlockingController(), QtLogEmitter(), write_config_file(tmp_path)
+    )
+    qtbot.addWidget(window)
+
+    window.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+
+    assert window.add_service_button.isEnabled() is False
+
+    release.set()
+    qtbot.waitUntil(lambda: window.add_service_button.isEnabled(), timeout=5000)

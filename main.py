@@ -77,7 +77,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     backend = WindowsServiceBackend()
     controller = ServiceController(backend, app_config.kill_timeout_seconds, logger)
 
-    window = MainWindow(app_config, controller, log_emitter)
+    window = MainWindow(app_config, controller, log_emitter, args.config)
     window.show()
     return app.exec()
 

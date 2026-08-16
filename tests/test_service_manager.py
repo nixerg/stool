@@ -2,7 +2,7 @@ import sys
 import types
 import pytest
 
-from service_manager import ServiceInfo, ServiceStatus, WindowsServiceBackend
+from service_manager import InstalledService, ServiceInfo, ServiceStatus, WindowsServiceBackend
 
 
 class FakePywintypesError(Exception):
@@ -34,8 +34,12 @@ def fake_win32(monkeypatch):
         SERVICE_RUNNING=4,
         SERVICE_QUERY_STATUS=0x0004,
         SC_MANAGER_CONNECT=0x0001,
+        SC_MANAGER_ENUMERATE_SERVICE=0x0004,
+        SERVICE_WIN32=0x0000003B,
+        SERVICE_STATE_ALL=0x00000003,
         OpenSCManager=lambda machine, db, access: _FAKE_SCM_HANDLE,
         QueryServiceStatusEx=None,  # set per-test
+        EnumServicesStatus=None,  # set per-test
         CloseServiceHandle=closed_handles.append,
     )
     fake_pywintypes = types.SimpleNamespace(error=FakePywintypesError)
@@ -300,3 +304,99 @@ def test_is_shared_host_process_false_when_process_gone(monkeypatch):
     backend = WindowsServiceBackend()
 
     assert backend.is_shared_host_process(9999) is False
+
+
+def test_list_all_services_returns_name_and_display_name(fake_win32):
+    fake_win32.win32service.EnumServicesStatus = lambda hscm, svc_type, state: [
+        ("Spooler", "Print Spooler", (0, 4, 0, 0, 0, 0, 0)),
+        ("W32Time", "Windows Time", (0, 1, 0, 0, 0, 0, 0)),
+    ]
+
+    backend = WindowsServiceBackend()
+    result = backend.list_all_services()
+
+    assert result == [
+        InstalledService(name="Spooler", display_name="Print Spooler"),
+        InstalledService(name="W32Time", display_name="Windows Time"),
+    ]
+
+
+def test_list_all_services_sorts_by_display_name_case_insensitively(fake_win32):
+    fake_win32.win32service.EnumServicesStatus = lambda hscm, svc_type, state: [
+        ("zeta", "zeta service", ()),
+        ("Alpha", "Alpha Service", ()),
+        ("mid", "Middle Service", ()),
+    ]
+
+    backend = WindowsServiceBackend()
+    result = backend.list_all_services()
+
+    assert [s.name for s in result] == ["Alpha", "mid", "zeta"]
+
+
+def test_list_all_services_falls_back_to_name_when_display_name_empty(fake_win32):
+    fake_win32.win32service.EnumServicesStatus = lambda hscm, svc_type, state: [
+        ("Spooler", "", ()),
+    ]
+
+    backend = WindowsServiceBackend()
+    result = backend.list_all_services()
+
+    assert result == [InstalledService(name="Spooler", display_name="Spooler")]
+
+
+def test_list_all_services_enumerates_all_win32_services_in_any_state(fake_win32):
+    calls = []
+
+    def record_enum(hscm, svc_type, state):
+        calls.append((hscm, svc_type, state))
+        return []
+
+    fake_win32.win32service.EnumServicesStatus = record_enum
+
+    backend = WindowsServiceBackend()
+    backend.list_all_services()
+
+    assert calls == [(
+        _FAKE_SCM_HANDLE,
+        fake_win32.win32service.SERVICE_WIN32,
+        fake_win32.win32service.SERVICE_STATE_ALL,
+    )]
+
+
+def test_list_all_services_opens_scm_with_enumerate_access(fake_win32):
+    opened = []
+
+    def record_open(machine, db, access):
+        opened.append(access)
+        return _FAKE_SCM_HANDLE
+
+    fake_win32.win32service.OpenSCManager = record_open
+    fake_win32.win32service.EnumServicesStatus = lambda hscm, svc_type, state: []
+
+    backend = WindowsServiceBackend()
+    backend.list_all_services()
+
+    assert opened == [fake_win32.win32service.SC_MANAGER_ENUMERATE_SERVICE]
+
+
+def test_list_all_services_closes_scm_handle(fake_win32):
+    fake_win32.win32service.EnumServicesStatus = lambda hscm, svc_type, state: []
+
+    backend = WindowsServiceBackend()
+    backend.list_all_services()
+
+    assert fake_win32.closed_handles == [_FAKE_SCM_HANDLE]
+
+
+def test_list_all_services_closes_scm_handle_when_enumeration_raises(fake_win32):
+    def raise_access_denied(hscm, svc_type, state):
+        raise fake_win32.pywintypes.error(5, "EnumServicesStatus", "access denied")
+
+    fake_win32.win32service.EnumServicesStatus = raise_access_denied
+
+    backend = WindowsServiceBackend()
+    with pytest.raises(fake_win32.pywintypes.error):
+        backend.list_all_services()
+
+    assert fake_win32.closed_handles == [_FAKE_SCM_HANDLE]

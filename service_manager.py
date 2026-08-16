@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
+from typing import List, Optional
 
 
 class ServiceStatus(str, Enum):
@@ -19,8 +19,19 @@ class ServiceInfo:
     pid: Optional[int]
 
 
+@dataclass
+class InstalledService:
+    """A service present on the machine, as reported by the SCM — not necessarily
+    one this app controls."""
+    name: str
+    display_name: str
+
+
 class ServiceBackend:
     def query_status(self, name: str) -> ServiceInfo:
+        raise NotImplementedError
+
+    def list_all_services(self) -> List["InstalledService"]:
         raise NotImplementedError
 
     def start(self, name: str) -> None:
@@ -79,6 +90,26 @@ class WindowsServiceBackend(ServiceBackend):
         else:
             pid = raw_pid
         return ServiceInfo(name=name, status=mapped_status, pid=pid)
+
+    def list_all_services(self) -> List[InstalledService]:
+        import win32service
+
+        hscm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_ENUMERATE_SERVICE)
+        try:
+            entries = win32service.EnumServicesStatus(
+                hscm, win32service.SERVICE_WIN32, win32service.SERVICE_STATE_ALL
+            )
+        finally:
+            win32service.CloseServiceHandle(hscm)
+
+        services = [
+            # A few services report an empty display name; the short name is all
+            # the user has to go on in that case.
+            InstalledService(name=name, display_name=display_name or name)
+            for name, display_name, _status in entries
+        ]
+        services.sort(key=lambda svc: svc.display_name.lower())
+        return services
 
     def start(self, name: str) -> None:
         import win32serviceutil

@@ -1,7 +1,21 @@
+import json
 import sys
 import types
 
 from main import is_admin, parse_args, main
+
+
+def write_config(tmp_path, log_file):
+    # Built with json.dumps, not string interpolation: on Windows a real path is
+    # full of backslashes, which are invalid JSON escapes.
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({
+        "kill_timeout_seconds": 30,
+        "poll_interval_seconds": 2,
+        "log_file": log_file,
+        "services": [{"name": "Spooler"}],
+    }))
+    return config_path
 
 
 def test_parse_args_default_config_path():
@@ -51,11 +65,7 @@ def test_main_skips_elevation_check_on_non_windows(monkeypatch, tmp_path):
     loading config and building the app."""
     monkeypatch.setattr(sys, "platform", "linux")
 
-    config_path = tmp_path / "config.json"
-    config_path.write_text(
-        '{"kill_timeout_seconds": 30, "poll_interval_seconds": 2, '
-        '"log_file": "%s", "services": [{"name": "Spooler"}]}' % str(tmp_path / "app.log")
-    )
+    config_path = write_config(tmp_path, str(tmp_path / "app.log"))
 
     built = {}
 
@@ -67,8 +77,9 @@ def test_main_skips_elevation_check_on_non_windows(monkeypatch, tmp_path):
             return 0
 
     class FakeWindow:
-        def __init__(self, app_config, controller, log_emitter):
+        def __init__(self, app_config, controller, log_emitter, config_path):
             built["app_config"] = app_config
+            built["config_path"] = config_path
 
         def show(self):
             pass
@@ -82,6 +93,29 @@ def test_main_skips_elevation_check_on_non_windows(monkeypatch, tmp_path):
     assert built["app_config"].services[0].name == "Spooler"
 
 
+def test_main_passes_the_config_path_to_the_window(monkeypatch, tmp_path):
+    """The window writes newly added services back to the config file it was
+    started from, so it needs the resolved --config path, not the default."""
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    config_path = write_config(tmp_path, str(tmp_path / "app.log"))
+    built = {}
+
+    class RecordingWindow:
+        def __init__(self, app_config, controller, log_emitter, config_path):
+            built["config_path"] = config_path
+
+        def show(self):
+            pass
+
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    monkeypatch.setattr("main.MainWindow", RecordingWindow)
+
+    main(["--config", str(config_path)])
+
+    assert built["config_path"] == str(config_path)
+
+
 class FakeApp:
     def __init__(self, argv):
         pass
@@ -91,20 +125,11 @@ class FakeApp:
 
 
 class FakeWindow:
-    def __init__(self, app_config, controller, log_emitter):
+    def __init__(self, app_config, controller, log_emitter, config_path):
         pass
 
     def show(self):
         pass
-
-
-def write_config(tmp_path, log_file):
-    config_path = tmp_path / "config.json"
-    config_path.write_text(
-        '{"kill_timeout_seconds": 30, "poll_interval_seconds": 2, '
-        '"log_file": "%s", "services": [{"name": "Spooler"}]}' % log_file
-    )
-    return config_path
 
 
 def test_main_relaunches_as_admin_and_exits_zero_on_success(monkeypatch):
