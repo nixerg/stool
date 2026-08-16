@@ -1,6 +1,7 @@
 from typing import List, Optional, Set
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -15,12 +16,25 @@ from PySide6.QtWidgets import (
 
 from config import ServiceConfig
 from service_manager import InstalledService
+from ui.icons import ICON_BUTTON_STYLE, line_icon
 from worker import ActionWorker
 
 _DISPLAY_COL, _NAME_COL, _DISMISS_COL = 0, 1, 2
 
 # How long to wait for an in-flight enumeration to finish when the dialog closes.
 _WORKER_SHUTDOWN_WAIT_MS = 3000
+
+_DISMISS_BUTTON_WIDTH = 28
+
+# The native styles paint a selected row cell by cell, each with its own accent
+# bar down its left edge, which reads as stripes rather than one selected row.
+# Styling the item takes that painting away from the style and gives a flat band.
+_TABLE_STYLE = """
+QTableWidget::item:selected {
+    background-color: palette(highlight);
+    color: palette(highlighted-text);
+}
+"""
 
 
 class AddServiceDialog(QDialog):
@@ -80,6 +94,7 @@ class AddServiceDialog(QDialog):
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setStyleSheet(_TABLE_STYLE)
         self.table.itemSelectionChanged.connect(self._update_button_states)
         layout.addWidget(self.table)
 
@@ -151,10 +166,20 @@ class AddServiceDialog(QDialog):
             self.table.setItem(row, _DISPLAY_COL, display_item)
             self.table.setItem(row, _NAME_COL, name_item)
 
-            dismiss_button = QPushButton("✕")
+            dismiss_button = QPushButton()
             dismiss_button.setObjectName("dismiss_button")
+            dismiss_button.setIcon(
+                line_icon(
+                    "dismiss",
+                    self.palette().color(QPalette.ColorRole.Text),
+                    ratio=self.devicePixelRatio(),
+                )
+            )
             dismiss_button.setToolTip("Hide this service from the list")
-            dismiss_button.setFixedWidth(28)
+            dismiss_button.setFixedWidth(_DISMISS_BUTTON_WIDTH)
+            # A button that paints its own background would cover the row
+            # highlight; only the glyph is drawn, so the highlight runs through.
+            dismiss_button.setStyleSheet(ICON_BUTTON_STYLE)
             dismiss_button.clicked.connect(lambda _, n=svc.name: self._on_dismiss_clicked(n))
             self.table.setCellWidget(row, _DISMISS_COL, dismiss_button)
         self.table.blockSignals(False)
@@ -219,6 +244,20 @@ class AddServiceDialog(QDialog):
             return
         self.services_to_add = [self._to_service_config(svc) for svc in addable]
         self.accept()
+
+    def keyPressEvent(self, event) -> None:
+        """Esc clears the selection rather than closing the dialog.
+
+        This is a dialog you search in, and Esc is the reflex for "undo what I
+        just picked". QDialog's default would reject the whole dialog and throw
+        the filter and the dismissed rows away with it; Close and the window's X
+        are the ways out."""
+        if event.key() == Qt.Key.Key_Escape:
+            self.table.clearSelection()
+            self.table.setCurrentCell(-1, -1)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def done(self, result: int) -> None:
         """Both accept() and reject() land here — closeEvent does not fire for a

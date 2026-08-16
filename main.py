@@ -25,23 +25,50 @@ def is_admin() -> bool:
         return False
 
 
+def is_frozen() -> bool:
+    """True when running from a PyInstaller-built exe rather than from source."""
+    return getattr(sys, "frozen", False)
+
+
+def default_config_path() -> str:
+    """Where to look for config.json when --config is not given.
+
+    From source that is the process CWD, as before. From a packaged exe it is the
+    directory holding the exe: the app is launched from a shortcut or a Start menu
+    entry whose working directory has nothing to do with where it was installed."""
+    if is_frozen():
+        return os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "config.json")
+    return "config.json"
+
+
 def relaunch_as_admin() -> int:
-    """Relaunch this script elevated. Returns the raw ShellExecuteW result
+    """Relaunch this app elevated. Returns the raw ShellExecuteW result
     (<= 32 means the relaunch failed)."""
     import ctypes
-    # Resolve to an absolute path and pass an explicit working directory: the
-    # elevated process does not reliably inherit this process's CWD.
-    script_path = os.path.abspath(sys.argv[0])
-    working_dir = os.path.dirname(script_path)
+
     params = " ".join(f'"{a}"' for a in sys.argv[1:])
+    if is_frozen():
+        # sys.executable is the app itself here, so there is no script to pass —
+        # handing it sys.argv[0] would make the relaunched exe read its own path
+        # as a positional argument.
+        target = os.path.abspath(sys.executable)
+        arguments = params
+    else:
+        target = sys.executable
+        script_path = os.path.abspath(sys.argv[0])
+        arguments = f'"{script_path}" {params}'
+
+    # Pass an explicit working directory: the elevated process does not reliably
+    # inherit this process's CWD.
+    working_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
     return ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", sys.executable, f'"{script_path}" {params}', working_dir, 1
+        None, "runas", target, arguments, working_dir, 1
     )
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Windows Services Control")
-    parser.add_argument("--config", default="config.json")
+    parser.add_argument("--config", default=default_config_path())
     return parser.parse_args(argv)
 
 

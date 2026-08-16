@@ -292,3 +292,56 @@ def test_list_installed_services_logs_and_reraises_backend_failure(caplog):
             controller.list_installed_services()
 
     assert "access denied" in caplog.text
+
+
+# --- kill_service_process ---------------------------------------------------
+
+
+def test_kill_service_process_kills_the_pid():
+    backend = FakeBackend()
+    controller = make_controller(backend)
+
+    result = controller.kill_service_process(SVC, 4210)
+
+    assert backend.killed_pids == [4210]
+    assert result.success is True
+    assert result.action == "kill"
+    assert "4210" in result.message
+
+
+def test_kill_service_process_refuses_a_shared_host_process():
+    backend = FakeBackend()
+    backend.shared_host_pids.add(4210)
+    controller = make_controller(backend)
+
+    result = controller.kill_service_process(SVC, 4210)
+
+    assert backend.killed_pids == []
+    assert result.success is False
+    assert "shared host process" in result.message
+
+
+def test_kill_service_process_reports_a_failing_kill():
+    backend = FakeBackend()
+
+    def boom(pid):
+        raise RuntimeError("access denied")
+
+    backend.kill_pid = boom
+    controller = make_controller(backend)
+
+    result = controller.kill_service_process(SVC, 4210)
+
+    assert result.success is False
+    assert "access denied" in result.message
+
+
+def test_kill_service_process_logs_what_it_did(caplog):
+    backend = FakeBackend()
+    controller = make_controller(backend)
+
+    with caplog.at_level(logging.INFO, logger="test_controller"):
+        controller.kill_service_process(SVC, 4210)
+
+    assert "Print Spooler" in caplog.text
+    assert "4210" in caplog.text

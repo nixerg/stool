@@ -363,3 +363,167 @@ def test_dismiss_buttons_are_present_on_every_row(qtbot):
 
     for row in range(3):
         assert isinstance(dialog.table.cellWidget(row, _DISMISS_COL), QPushButton)
+
+
+# --- row highlight and Esc --------------------------------------------------
+
+
+def render_table(dialog):
+    """Paint the table into an image.
+
+    Rendering is the only way to see this: the model reports every column of the
+    row as selected either way — what was wrong is that an opaque cell widget
+    painted over the highlight."""
+    from PySide6.QtGui import QImage
+
+    viewport = dialog.table.viewport()
+    image = QImage(viewport.size(), QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.white)
+    viewport.render(image)
+    return image
+
+
+def cell_colors(dialog, image, row, col):
+    """The colours across the horizontal middle of one cell."""
+    rect = dialog.table.visualRect(dialog.table.model().index(row, col))
+    y = rect.center().y()
+    return [image.pixelColor(x, y).name() for x in range(rect.left(), rect.right() + 1)]
+
+
+def background_color(colors):
+    """The colour a cell is mostly painted in — text glyphs are the minority.
+
+    Read out of the render rather than from the palette: an offscreen window is
+    not the active one, so which palette group Qt highlights with varies."""
+    from collections import Counter
+
+    return Counter(colors).most_common(1)[0][0]
+
+
+def test_selected_row_is_highlighted_across_every_column(qtbot):
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+
+    dialog.table.selectRow(1)
+    image = render_table(dialog)
+
+    selected = background_color(cell_colors(dialog, image, 1, _DISPLAY_COL))
+    assert selected != background_color(cell_colors(dialog, image, 0, _DISPLAY_COL)), \
+        "the selected row is not painted differently from an unselected one at all"
+
+    # Mostly, not merely somewhere in the cell: an opaque button leaves a few
+    # highlighted pixels either side of itself, which is the gap being fixed.
+    for col in (_NAME_COL, _DISMISS_COL):
+        assert background_color(cell_colors(dialog, image, 1, col)) == selected, \
+            f"column {col} is not highlighted"
+
+
+def test_unselected_rows_are_not_highlighted(qtbot):
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+
+    dialog.table.selectRow(1)
+    image = render_table(dialog)
+
+    selected = background_color(cell_colors(dialog, image, 1, _DISPLAY_COL))
+    assert background_color(cell_colors(dialog, image, 0, _DISMISS_COL)) != selected
+
+
+def test_dismiss_button_still_works_when_its_row_is_selected(qtbot):
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+
+    dialog.table.selectRow(1)
+    dialog.table.cellWidget(1, _DISMISS_COL).click()
+
+    assert displayed_names(dialog) == ["Alpha", "Spooler"]
+
+
+def test_escape_clears_the_selection_without_closing(qtbot):
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    dialog.table.selectRow(1)
+    finished = []
+    dialog.finished.connect(finished.append)
+
+    qtbot.keyClick(dialog, Qt.Key.Key_Escape)
+
+    assert dialog.table.selectedItems() == []
+    assert dialog.isVisible() is True
+    assert finished == [], "Esc closed the dialog"
+
+
+def test_escape_with_nothing_selected_still_leaves_the_dialog_open(qtbot):
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+
+    qtbot.keyClick(dialog, Qt.Key.Key_Escape)
+
+    assert dialog.isVisible() is True
+
+
+def test_escape_leaves_the_add_button_disabled_again(qtbot):
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    dialog.table.selectRow(1)
+    assert dialog.add_button.isEnabled() is True
+
+    qtbot.keyClick(dialog, Qt.Key.Key_Escape)
+
+    assert dialog.add_button.isEnabled() is False
+
+
+def test_dismiss_button_is_a_line_icon_rather_than_a_glyph(qtbot):
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+
+    button = dialog.table.cellWidget(0, _DISMISS_COL)
+
+    assert button.text() == ""
+    assert button.icon().isNull() is False
+
+
+def test_the_selection_is_one_flat_band_with_no_accent_bar(qtbot):
+    """The native styles mark each selected cell with a short accent bar down its
+    left edge, so a selected row reads as a row of stripes rather than one band.
+
+    The dismiss column is the one with no text in it, so every pixel across it is
+    background: the accent colour must either fill it or be absent, never appear
+    as a couple of pixels of bar."""
+    from PySide6.QtGui import QColor
+
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+
+    dialog.table.selectRow(1)
+    image = render_table(dialog)
+
+    accent = dialog.table.palette().highlight().color()
+    colors = cell_colors(dialog, image, 1, _DISMISS_COL)
+    accented = sum(1 for name in colors if _close_to(QColor(name), accent))
+
+    assert accented == 0 or accented > len(colors) * 0.6, (
+        f"the accent colour covers {accented} of {len(colors)} pixels — a bar, not a band"
+    )
+
+
+def _close_to(color, reference, tolerance=30):
+    return all(
+        abs(a - b) <= tolerance
+        for a, b in zip(
+            (color.red(), color.green(), color.blue()),
+            (reference.red(), reference.green(), reference.blue()),
+        )
+    )

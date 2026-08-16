@@ -117,6 +117,30 @@ class ServiceController:
         self._logger.error(f"{svc.display_name}: did not stop and no PID known, cannot kill")
         return ActionResult(svc.name, "stop", False, "did not stop, no PID known, cannot kill")
 
+    def kill_service_process(self, svc: ServiceConfig, pid: int) -> ActionResult:
+        """Kill a service's process outright, skipping the graceful stop.
+
+        The user asked for this explicitly, but the shared-host guard still
+        applies: killing an svchost.exe would take unrelated services down with
+        it, and no confirmation dialog makes that a reasonable thing to do."""
+        self._logger.info(f"{svc.display_name}: kill of PID {pid} requested")
+
+        if self._backend.is_shared_host_process(pid):
+            self._logger.error(
+                f"{svc.display_name}: refused to kill PID {pid} — it is a shared host "
+                f"process (svchost.exe), killing it could affect unrelated services"
+            )
+            return ActionResult(svc.name, "kill", False, "refused to kill shared host process")
+
+        try:
+            self._backend.kill_pid(pid)
+        except Exception as exc:
+            self._logger.error(f"{svc.display_name}: kill of PID {pid} failed: {exc}")
+            return ActionResult(svc.name, "kill", False, f"kill failed: {exc}")
+
+        self._logger.info(f"{svc.display_name}: killed PID {pid}")
+        return ActionResult(svc.name, "kill", True, f"killed PID {pid}")
+
     def _query_while_waiting(self, svc: ServiceConfig):
         """Query status inside the stop wait loop, returning None if the backend
         raised (logged) so the caller can stop waiting instead of propagating."""

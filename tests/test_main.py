@@ -247,3 +247,107 @@ def test_main_leaves_absolute_log_file_untouched(monkeypatch, tmp_path):
     main(["--config", str(config_path)])
 
     assert log_paths == [str(absolute_log)]
+
+
+# --- frozen (PyInstaller) behaviour -----------------------------------------
+
+import os
+
+from main import default_config_path, relaunch_as_admin
+
+
+def test_default_config_path_is_relative_when_running_from_source(monkeypatch):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+
+    assert default_config_path() == "config.json"
+
+
+def test_default_config_path_sits_next_to_the_exe_when_frozen(monkeypatch, tmp_path):
+    """A packaged exe is launched from wherever the user's shortcut points, so a
+    bare relative path would look for config.json in an unrelated directory."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    exe = tmp_path / "ServiceControl.exe"
+    monkeypatch.setattr(sys, "executable", str(exe))
+
+    assert default_config_path() == str(tmp_path / "config.json")
+
+
+def test_parse_args_uses_the_frozen_default(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    exe = tmp_path / "ServiceControl.exe"
+    monkeypatch.setattr(sys, "executable", str(exe))
+
+    assert parse_args([]).config == str(tmp_path / "config.json")
+
+
+def test_explicit_config_flag_still_wins_when_frozen(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "ServiceControl.exe"))
+
+    assert parse_args(["--config", "other.json"]).config == "other.json"
+
+
+def fake_shell_execute(monkeypatch):
+    calls = []
+
+    def shell_execute_w(hwnd, verb, file, params, directory, show):
+        calls.append({
+            "verb": verb,
+            "file": file,
+            "params": params,
+            "directory": directory,
+        })
+        return 42
+
+    import ctypes
+
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        types.SimpleNamespace(shell32=types.SimpleNamespace(ShellExecuteW=shell_execute_w)),
+        raising=False,
+    )
+    return calls
+
+
+def test_relaunch_from_source_passes_the_script_to_the_interpreter(monkeypatch, tmp_path):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\Python\python.exe")
+    script = tmp_path / "main.py"
+    monkeypatch.setattr(sys, "argv", [str(script), "--config", "custom.json"])
+    calls = fake_shell_execute(monkeypatch)
+
+    assert relaunch_as_admin() == 42
+    assert calls[0]["verb"] == "runas"
+    assert calls[0]["file"] == r"C:\Python\python.exe"
+    assert str(script) in calls[0]["params"]
+    assert "--config" in calls[0]["params"]
+    assert calls[0]["directory"] == str(tmp_path)
+
+
+def test_relaunch_when_frozen_reruns_the_exe_without_a_script_argument(monkeypatch, tmp_path):
+    """When frozen, sys.executable IS the app. Passing sys.argv[0] along would make
+    the relaunched exe treat its own path as a positional argument."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    exe = tmp_path / "ServiceControl.exe"
+    monkeypatch.setattr(sys, "executable", str(exe))
+    monkeypatch.setattr(sys, "argv", [str(exe), "--config", "custom.json"])
+    calls = fake_shell_execute(monkeypatch)
+
+    assert relaunch_as_admin() == 42
+    assert calls[0]["file"] == str(exe)
+    assert str(exe) not in calls[0]["params"]
+    assert calls[0]["params"] == '"--config" "custom.json"'
+    assert calls[0]["directory"] == str(tmp_path)
+
+
+def test_relaunch_when_frozen_with_no_arguments(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    exe = tmp_path / "ServiceControl.exe"
+    monkeypatch.setattr(sys, "executable", str(exe))
+    monkeypatch.setattr(sys, "argv", [str(exe)])
+    calls = fake_shell_execute(monkeypatch)
+
+    relaunch_as_admin()
+
+    assert calls[0]["params"] == ""

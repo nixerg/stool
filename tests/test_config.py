@@ -4,6 +4,9 @@ import pytest
 from config import (
     append_services_to_config,
     load_config,
+    remove_service_from_config,
+    update_config_fields,
+    update_service_display_name,
     ConfigError,
     AppConfig,
     ServiceConfig,
@@ -77,12 +80,25 @@ def test_load_config_missing_required_top_level_field(tmp_path):
         load_config(path)
 
 
-def test_load_config_empty_services_list(tmp_path):
+def test_load_config_allows_empty_services_list(tmp_path):
+    """An empty control list is a legitimate state: the user can remove every
+    service and add new ones from the app, so it must survive a round trip."""
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
         "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [],
+    })
+
+    assert load_config(path).services == []
+
+
+def test_load_config_rejects_services_that_is_not_a_list(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "poll_interval_seconds": 2,
+        "log_file": "service_control.log",
+        "services": {"name": "Spooler"},
     })
 
     with pytest.raises(ConfigError, match="services"):
@@ -405,3 +421,238 @@ def test_append_services_reports_missing_file(tmp_path):
         append_services_to_config(
             str(tmp_path / "nope.json"), [ServiceConfig(name="W32Time", display_name="Windows Time")]
         )
+
+
+# --- splitter_sizes ---------------------------------------------------------
+
+
+def base_config(**overrides):
+    data = {
+        "kill_timeout_seconds": 30,
+        "poll_interval_seconds": 2,
+        "log_file": "service_control.log",
+        "services": [{"name": "Spooler"}],
+    }
+    data.update(overrides)
+    return data
+
+
+def test_splitter_sizes_defaults_to_none(tmp_path):
+    path = write_config(tmp_path, base_config())
+
+    assert load_config(path).splitter_sizes is None
+
+
+def test_splitter_sizes_loaded_when_present(tmp_path):
+    path = write_config(tmp_path, base_config(splitter_sizes=[520, 180]))
+
+    assert load_config(path).splitter_sizes == [520, 180]
+
+
+@pytest.mark.parametrize("bad_value", [
+    "520,180",          # not a list
+    [520],              # too few
+    [520, 180, 10],     # too many
+    [520, "180"],       # not all integers
+    [520, True],        # bool is an int subclass but not a pixel count
+    [520, 0],           # a zero-height pane is not a usable split
+    [520, -10],
+])
+def test_splitter_sizes_rejects_malformed_values(tmp_path, bad_value):
+    path = write_config(tmp_path, base_config(splitter_sizes=bad_value))
+
+    with pytest.raises(ConfigError, match="splitter_sizes"):
+        load_config(path)
+
+
+# --- remove_service_from_config ---------------------------------------------
+
+
+def test_remove_service_deletes_the_entry(tmp_path):
+    path = write_config(tmp_path, base_config(services=[
+        {"name": "Spooler", "display_name": "Print Spooler"},
+        {"name": "W32Time", "display_name": "Windows Time"},
+    ]))
+
+    assert remove_service_from_config(path, "Spooler") is True
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert [e["name"] for e in raw["services"]] == ["W32Time"]
+
+
+def test_remove_service_can_empty_the_list(tmp_path):
+    path = write_config(tmp_path, base_config(services=[{"name": "Spooler"}]))
+
+    remove_service_from_config(path, "Spooler")
+
+    assert json.loads(open(path, encoding="utf-8").read())["services"] == []
+    assert load_config(path).services == []
+
+
+def test_remove_service_preserves_unmodelled_keys(tmp_path):
+    path = write_config(tmp_path, base_config(
+        services=[{"name": "Spooler"}, {"name": "W32Time"}],
+        some_future_key={"nested": [1, 2]},
+    ))
+
+    remove_service_from_config(path, "Spooler")
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert raw["some_future_key"] == {"nested": [1, 2]}
+
+
+def test_remove_service_not_present_is_a_noop(tmp_path):
+    path = write_config(tmp_path, base_config(services=[{"name": "Spooler"}]))
+    before = open(path, encoding="utf-8").read()
+
+    assert remove_service_from_config(path, "NotThere") is False
+    assert open(path, encoding="utf-8").read() == before
+
+
+def test_remove_service_reports_missing_file(tmp_path):
+    with pytest.raises(ConfigError, match="not found"):
+        remove_service_from_config(str(tmp_path / "nope.json"), "Spooler")
+
+
+def test_remove_service_reports_invalid_json(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text("{not valid json")
+
+    with pytest.raises(ConfigError, match="invalid JSON"):
+        remove_service_from_config(str(path), "Spooler")
+
+
+def test_remove_service_reports_services_not_a_list(tmp_path):
+    path = write_config(tmp_path, base_config(services={"name": "Spooler"}))
+
+    with pytest.raises(ConfigError, match="services"):
+        remove_service_from_config(path, "Spooler")
+
+
+# --- update_config_fields ---------------------------------------------------
+
+
+def test_update_config_fields_sets_a_new_key(tmp_path):
+    path = write_config(tmp_path, base_config())
+
+    update_config_fields(path, {"splitter_sizes": [400, 200]})
+
+    assert json.loads(open(path, encoding="utf-8").read())["splitter_sizes"] == [400, 200]
+
+
+def test_update_config_fields_overwrites_an_existing_key(tmp_path):
+    path = write_config(tmp_path, base_config(splitter_sizes=[1, 2]))
+
+    update_config_fields(path, {"splitter_sizes": [400, 200]})
+
+    assert load_config(path).splitter_sizes == [400, 200]
+
+
+def test_update_config_fields_leaves_other_keys_alone(tmp_path):
+    path = write_config(tmp_path, base_config(some_future_key="keep me"))
+
+    update_config_fields(path, {"splitter_sizes": [400, 200]})
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert raw["some_future_key"] == "keep me"
+    assert [e["name"] for e in raw["services"]] == ["Spooler"]
+
+
+def test_update_config_fields_with_nothing_to_write_is_a_noop(tmp_path):
+    path = write_config(tmp_path, base_config())
+    before = open(path, encoding="utf-8").read()
+
+    update_config_fields(path, {})
+
+    assert open(path, encoding="utf-8").read() == before
+
+
+def test_update_config_fields_reports_missing_file(tmp_path):
+    with pytest.raises(ConfigError, match="not found"):
+        update_config_fields(str(tmp_path / "nope.json"), {"splitter_sizes": [1, 2]})
+
+
+def test_config_writes_keep_unix_line_endings(tmp_path):
+    """The app rewrites the config on every close to save the splitter position.
+    Letting the platform translate to CRLF would rewrite every line each time."""
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(base_config(), indent=2) + "\n", newline="\n")
+
+    update_config_fields(str(path), {"splitter_sizes": [400, 200]})
+
+    assert b"\r\n" not in path.read_bytes()
+
+
+# --- update_service_display_name --------------------------------------------
+
+
+def test_update_display_name_rewrites_the_entry(tmp_path):
+    path = write_config(tmp_path, base_config(services=[
+        {"name": "Spooler", "display_name": "Print Spooler"},
+        {"name": "W32Time", "display_name": "Windows Time"},
+    ]))
+
+    assert update_service_display_name(path, "Spooler", "Printing") is True
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert raw["services"][0] == {"name": "Spooler", "display_name": "Printing"}
+    assert raw["services"][1]["display_name"] == "Windows Time"
+
+
+def test_update_display_name_adds_the_key_when_the_entry_had_none(tmp_path):
+    path = write_config(tmp_path, base_config(services=[{"name": "Spooler"}]))
+
+    update_service_display_name(path, "Spooler", "Printing")
+
+    assert load_config(path).services[0].display_name == "Printing"
+
+
+def test_update_display_name_keeps_the_entrys_other_fields(tmp_path):
+    path = write_config(tmp_path, base_config(services=[
+        {"name": "Spooler", "display_name": "Print Spooler", "kill_timeout_seconds": 5},
+    ]))
+
+    update_service_display_name(path, "Spooler", "Printing")
+
+    assert json.loads(open(path, encoding="utf-8").read())["services"][0]["kill_timeout_seconds"] == 5
+
+
+def test_update_display_name_not_present_is_a_noop(tmp_path):
+    path = write_config(tmp_path, base_config(services=[{"name": "Spooler"}]))
+    before = open(path, encoding="utf-8").read()
+
+    assert update_service_display_name(path, "NotThere", "Whatever") is False
+    assert open(path, encoding="utf-8").read() == before
+
+
+def test_update_display_name_reports_missing_file(tmp_path):
+    with pytest.raises(ConfigError, match="not found"):
+        update_service_display_name(str(tmp_path / "nope.json"), "Spooler", "Printing")
+
+
+def test_update_display_name_reports_services_not_a_list(tmp_path):
+    path = write_config(tmp_path, base_config(services={"name": "Spooler"}))
+
+    with pytest.raises(ConfigError, match="services"):
+        update_service_display_name(path, "Spooler", "Printing")
+
+
+def test_update_display_name_keeps_unix_line_endings(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(base_config(), indent=2), newline="\n")
+
+    update_service_display_name(str(path), "Spooler", "Printing")
+
+    assert b"\r\n" not in path.read_bytes()
+
+
+def test_removing_a_service_keeps_unix_line_endings(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(base_config(services=[{"name": "Spooler"}, {"name": "W32Time"}]), indent=2),
+        newline="\n",
+    )
+
+    remove_service_from_config(str(path), "Spooler")
+
+    assert b"\r\n" not in path.read_bytes()

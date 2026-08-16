@@ -26,12 +26,16 @@ class AppConfig:
     window_height: int = 750
     # How often the Add Service dialog re-enumerates installed services. 0 = off.
     service_list_refresh_seconds: float = 10
+    # Heights of the table pane and the log pane, written back on close.
+    # None means "no saved split yet"; the window picks its own proportions.
+    splitter_sizes: Optional[List[int]] = None
 
 
 _REQUIRED_TOP_LEVEL_FIELDS = ("kill_timeout_seconds", "poll_interval_seconds", "log_file", "services")
 
-# Below this the table columns and the log view stop being readable.
-_MIN_WINDOW_DIMENSION = 400
+# Below this the table columns and the log view stop being readable. Public
+# because the window checks it before saving its own size back.
+MIN_WINDOW_DIMENSION = 400
 
 
 def _validate_positive_number(value, field_description: str) -> None:
@@ -57,11 +61,33 @@ def _window_dimension(raw: dict, field: str, default: int) -> int:
     # bool is a subclass of int, but `true` is not a meaningful pixel count.
     if isinstance(value, bool) or not isinstance(value, int):
         raise ConfigError(f"Config field {field} must be an integer, got: {value!r}")
-    if value < _MIN_WINDOW_DIMENSION:
+    if value < MIN_WINDOW_DIMENSION:
         raise ConfigError(
-            f"Config field {field} must be at least {_MIN_WINDOW_DIMENSION}, got: {value!r}"
+            f"Config field {field} must be at least {MIN_WINDOW_DIMENSION}, got: {value!r}"
         )
     return value
+
+
+def _splitter_sizes(raw: dict) -> Optional[List[int]]:
+    """Parse the persisted pane heights. This value is written by the app itself,
+    but it is still validated: a hand-edited or truncated one would otherwise
+    reach QSplitter.setSizes() as garbage."""
+    if "splitter_sizes" not in raw:
+        return None
+    value = raw["splitter_sizes"]
+    if not isinstance(value, list) or len(value) != 2:
+        raise ConfigError(
+            f"Config field splitter_sizes must be a list of two integers, got: {value!r}"
+        )
+    for size in value:
+        # bool is a subclass of int, but `true` is not a meaningful pixel count.
+        if isinstance(size, bool) or not isinstance(size, int):
+            raise ConfigError(f"Config field splitter_sizes must contain integers, got: {size!r}")
+        if size <= 0:
+            raise ConfigError(
+                f"Config field splitter_sizes must contain positive sizes, got: {size!r}"
+            )
+    return list(value)
 
 
 def load_config(path: str) -> AppConfig:
@@ -85,8 +111,10 @@ def load_config(path: str) -> AppConfig:
     refresh_seconds = raw.get("service_list_refresh_seconds", AppConfig.service_list_refresh_seconds)
     _validate_non_negative_number(refresh_seconds, "service_list_refresh_seconds")
 
-    if not raw["services"]:
-        raise ConfigError("Config 'services' list must not be empty")
+    # An empty list is allowed: services can be removed from the app, and the last
+    # removal must not leave behind a config the app refuses to start from.
+    if not isinstance(raw["services"], list):
+        raise ConfigError(f"Config field services must be a list, got: {raw['services']!r}")
 
     services = []
     seen_names = set()
@@ -116,6 +144,7 @@ def load_config(path: str) -> AppConfig:
         window_width=_window_dimension(raw, "window_width", AppConfig.window_width),
         window_height=_window_dimension(raw, "window_height", AppConfig.window_height),
         service_list_refresh_seconds=refresh_seconds,
+        splitter_sizes=_splitter_sizes(raw),
     )
 
 
@@ -133,7 +162,10 @@ def _write_json_atomically(path: str, data: dict) -> None:
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".config-", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        # newline="\n" keeps the file's line endings stable: the app rewrites the
+        # config on every close to save the splitter position, and letting Windows
+        # translate to CRLF would show the whole file as changed each time.
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
             f.write("\n")
         os.replace(tmp_path, path)
@@ -144,24 +176,29 @@ def _write_json_atomically(path: str, data: dict) -> None:
             os.remove(tmp_path)
 
 
-def append_services_to_config(path: str, services: List[ServiceConfig]) -> List[ServiceConfig]:
-    """Append services to the `services` array of an existing config file.
+def _read_raw_config(path: str) -> dict:
+    """Load the config file as plain JSON, for the write paths.
 
-    Re-reads the raw JSON instead of re-serialising a loaded AppConfig so that any
-    key this module does not model survives the round trip. Returns the services
-    actually written; names already present are skipped."""
-    if not services:
-        return []
-
+    They edit the raw document rather than re-serialising a loaded AppConfig so
+    that any key this module does not model survives the round trip."""
     if not os.path.isfile(path):
         raise ConfigError(f"Config file not found: {path}")
 
     with open(path, "r", encoding="utf-8") as f:
         try:
-            raw = json.load(f)
+            return json.load(f)
         except json.JSONDecodeError as exc:
             raise ConfigError(f"Config file contains invalid JSON: {exc}") from exc
 
+
+def append_services_to_config(path: str, services: List[ServiceConfig]) -> List[ServiceConfig]:
+    """Append services to the `services` array of an existing config file.
+
+    Returns the services actually written; names already present are skipped."""
+    if not services:
+        return []
+
+    raw = _read_raw_config(path)
     entries = raw.get("services")
     if not isinstance(entries, list):
         raise ConfigError("Config field services must be a list before services can be added")
@@ -180,3 +217,56 @@ def append_services_to_config(path: str, services: List[ServiceConfig]) -> List[
 
     _write_json_atomically(path, raw)
     return added
+
+
+def remove_service_from_config(path: str, name: str) -> bool:
+    """Drop the entry with this service name from the `services` array.
+
+    Returns True if an entry was removed, False if the name was not there — a
+    service the user removed before it was ever persisted is not an error."""
+    raw = _read_raw_config(path)
+
+    entries = raw.get("services")
+    if not isinstance(entries, list):
+        raise ConfigError("Config field services must be a list before a service can be removed")
+
+    remaining = [e for e in entries if not (isinstance(e, dict) and e.get("name") == name)]
+    if len(remaining) == len(entries):
+        return False
+
+    raw["services"] = remaining
+    _write_json_atomically(path, raw)
+    return True
+
+
+def update_service_display_name(path: str, name: str, display_name: str) -> bool:
+    """Set the display_name of the entry with this service name.
+
+    Returns True if an entry was rewritten, False if the name was not there — the
+    same tolerance remove_service_from_config has, for a service renamed before it
+    was ever persisted."""
+    raw = _read_raw_config(path)
+
+    entries = raw.get("services")
+    if not isinstance(entries, list):
+        raise ConfigError("Config field services must be a list before a service can be renamed")
+
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("name") == name:
+            entry["display_name"] = display_name
+            _write_json_atomically(path, raw)
+            return True
+    return False
+
+
+def update_config_fields(path: str, fields: dict) -> None:
+    """Set top-level keys in the config file, leaving everything else untouched.
+
+    Used for state the app itself owns and writes back, such as the splitter
+    position."""
+    if not fields:
+        return
+
+    raw = _read_raw_config(path)
+    raw.update(fields)
+    _write_json_atomically(path, raw)

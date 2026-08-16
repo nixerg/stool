@@ -1,26 +1,39 @@
-from typing import Dict, List
+import logging
+from typing import Dict, List, Optional
 
-from PySide6.QtCore import QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from config import AppConfig, ConfigError, ServiceConfig, append_services_to_config
+from config import (
+    MIN_WINDOW_DIMENSION,
+    AppConfig,
+    ConfigError,
+    ServiceConfig,
+    append_services_to_config,
+    remove_service_from_config,
+    update_config_fields,
+    update_service_display_name,
+)
 from controller import ActionResult, ServiceController
 from logger import QtLogEmitter
 from service_manager import ServiceInfo, ServiceStatus
 from ui.add_service_dialog import AddServiceDialog
+from ui.icons import ICON_BUTTON_STYLE, line_icon
 from worker import ActionWorker, PollWorker
 
 _STATUS_COLORS = {
@@ -32,10 +45,32 @@ _STATUS_COLORS = {
     ServiceStatus.UNKNOWN: QColor("gray"),
 }
 
-_NAME_COL, _PID_COL, _STATUS_COL, _ACTIONS_COL = 0, 1, 2, 3
+_NAME_COL, _PID_COL, _STATUS_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1, 2, 3, 4
 
 # How long to wait for each in-flight worker thread to finish on window close.
 _WORKER_SHUTDOWN_WAIT_MS = 3000
+
+# Proportions used for the table/log split when the config has no saved sizes.
+_DEFAULT_SPLIT_RATIO = (3, 1)
+
+_ROW_BUTTON_WIDTH = 32
+
+# Windows PIDs are well under six digits, and the column is sized to fit that
+# many so the number never has to be elided.
+_PID_DIGITS = 6
+_PID_CELL_PADDING = 16
+
+# A flat header disappears into the rows. This lifts it off them without turning
+# it into a band of colour: a grey a few shades down from the row background, and
+# a line under it to seat the table.
+_HEADER_STYLE = """
+QHeaderView::section {
+    background-color: #d0d0d0;
+    border: none;
+    border-bottom: 1px solid #a0a0a0;
+    padding: 4px;
+}
+"""
 
 
 class MainWindow(QMainWindow):
@@ -56,10 +91,16 @@ class MainWindow(QMainWindow):
         self._controller = controller
         self._services = app_config.services
         self._busy_services: set = set()
+        # Last PID seen per service name, so the kill button knows what to kill.
+        self._pids: Dict[str, Optional[int]] = {}
         self._workers: list = []  # keep strong refs so QThreads aren't GC'd mid-run
+        self._logger = logging.getLogger("service_control")
 
         self._build_ui()
         self._populate_table()
+        self._restore_splitter_sizes(app_config.splitter_sizes)
+        # An empty control list has nothing to act on in bulk.
+        self._set_bulk_buttons_enabled(True)
 
         log_emitter.log_emitted.connect(self._append_log)
 
@@ -71,17 +112,30 @@ class MainWindow(QMainWindow):
         self._start_poll()
 
     def _build_ui(self) -> None:
-        central = QWidget()
-        layout = QVBoxLayout(central)
-
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Service Name", "PID", "Status", "Actions"])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Service Name", "PID", "Status", "Actions", ""])
         self.table.horizontalHeader().setSectionResizeMode(_NAME_COL, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(
-            _ACTIONS_COL, QHeaderView.ResizeMode.ResizeToContents
-        )
+        for column in (_ACTIONS_COL, _REMOVE_COL):
+            self.table.horizontalHeader().setSectionResizeMode(
+                column, QHeaderView.ResizeMode.ResizeToContents
+            )
+        # The PID cells hold widgets rather than items, and ResizeToContents
+        # measures items only — left to itself the column shrinks to the width of
+        # the word "PID" and clips the number.
+        self.table.horizontalHeader().setSectionResizeMode(_PID_COL, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(_PID_COL, self._pid_column_width())
+        self.table.horizontalHeader().setStyleSheet(_HEADER_STYLE)
         self.table.verticalHeader().setVisible(False)
-        layout.addWidget(self.table)
+        # The table is a control surface, not a document: apart from the name,
+        # every cell is either a live readout or a button, so there is nothing
+        # worth selecting. The name is the one thing the user owns, and a
+        # double-click renames it in place.
+        self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.DoubleClicked)
+        # The editor takes focus for itself when it opens, so the table itself
+        # still never needs to hold it.
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table.itemChanged.connect(self._on_item_changed)
 
         add_row = QHBoxLayout()
         self.add_service_button = QPushButton("+  Add Service")
@@ -89,7 +143,6 @@ class MainWindow(QMainWindow):
         self.add_service_button.clicked.connect(self._on_add_service_clicked)
         add_row.addWidget(self.add_service_button)
         add_row.addStretch()
-        layout.addLayout(add_row)
 
         bulk_row = QHBoxLayout()
         self.stop_all_button = QPushButton("Stop All")
@@ -102,45 +155,177 @@ class MainWindow(QMainWindow):
         self.refresh_button.clicked.connect(self._start_poll)
         for button in (self.stop_all_button, self.start_all_button, self.restart_all_button, self.refresh_button):
             bulk_row.addWidget(button)
-        layout.addLayout(bulk_row)
+
+        # The buttons act on the table, so they share its pane and move with it
+        # when the split is dragged.
+        table_pane = QWidget()
+        table_layout = QVBoxLayout(table_pane)
+        table_layout.setContentsMargins(0, 0, 0, 0)
+        table_layout.addWidget(self.table)
+        table_layout.addLayout(add_row)
+        table_layout.addLayout(bulk_row)
 
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
-        layout.addWidget(self.log_view)
 
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.addWidget(table_pane)
+        self.splitter.addWidget(self.log_view)
+        # Neither pane may be dragged shut: a collapsed pane looks like a bug and
+        # leaves no handle-adjacent area to drag it back open.
+        self.splitter.setChildrenCollapsible(False)
+
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.addWidget(self.splitter)
         self.setCentralWidget(central)
+
+    def _pid_column_width(self) -> int:
+        """Room for the widest PID Windows hands out, plus the kill button."""
+        return (
+            self.fontMetrics().horizontalAdvance("0" * _PID_DIGITS)
+            + _ROW_BUTTON_WIDTH
+            + _PID_CELL_PADDING
+        )
+
+    def _restore_splitter_sizes(self, sizes: Optional[List[int]]) -> None:
+        if sizes is not None:
+            self.splitter.setSizes(sizes)
+            return
+        total = max(self.height(), sum(_DEFAULT_SPLIT_RATIO))
+        top = total * _DEFAULT_SPLIT_RATIO[0] // sum(_DEFAULT_SPLIT_RATIO)
+        self.splitter.setSizes([top, total - top])
+
+    def _icon(self, name: str) -> QIcon:
+        """A row-button glyph in the palette's text colour, so the icons stay
+        legible if the system switches to a dark theme."""
+        return line_icon(name, self.palette().color(QPalette.ColorRole.Text), ratio=self.devicePixelRatio())
+
+    def _icon_button(self, object_name: str, icon_name: str, tooltip: str) -> QPushButton:
+        button = QPushButton()
+        button.setObjectName(object_name)
+        button.setIcon(self._icon(icon_name))
+        button.setToolTip(tooltip)
+        button.setFixedWidth(_ROW_BUTTON_WIDTH)
+        button.setStyleSheet(ICON_BUTTON_STYLE)
+        return button
 
     def _populate_table(self) -> None:
         for svc in self._services:
             self._append_table_row(svc)
 
     def _append_table_row(self, svc: ServiceConfig) -> None:
-        """Add a row for `svc` at the end of the table. Rows are only ever appended,
-        so the row index captured by the action buttons stays valid."""
+        """Add a row for `svc` at the end of the table.
+
+        Rows come and go as services are added and removed, so nothing here may
+        capture the row index: the buttons carry the service and look its row up
+        when they fire."""
         row = self.table.rowCount()
         self.table.insertRow(row)
-        self.table.setItem(row, _NAME_COL, QTableWidgetItem(svc.display_name))
-        self.table.setItem(row, _PID_COL, QTableWidgetItem("—"))
-        self.table.setItem(row, _STATUS_COL, QTableWidgetItem(ServiceStatus.UNKNOWN.value))
+
+        # Filling a fresh row emits the same itemChanged signal an in-place rename
+        # arrives on, and there is nothing to persist here.
+        self.table.blockSignals(True)
+        name_item = QTableWidgetItem(svc.display_name)
+        name_item.setToolTip("Double-click to rename")
+        self.table.setItem(row, _NAME_COL, name_item)
+        status_item = QTableWidgetItem(ServiceStatus.UNKNOWN.value)
+        # Only the name is the user's to change; the status is a readout.
+        status_item.setFlags(status_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self.table.setItem(row, _STATUS_COL, status_item)
+        self.table.blockSignals(False)
+
+        # The PID cell carries its own kill button, so it is a widget rather than
+        # an item: the number and the button that acts on it belong together.
+        pid_widget = QWidget()
+        pid_layout = QHBoxLayout(pid_widget)
+        pid_layout.setContentsMargins(4, 0, 0, 0)
+        pid_label = QLabel("—")
+        pid_label.setObjectName("pid_label")
+        pid_layout.addWidget(pid_label)
+        pid_layout.addStretch()
+        kill_button = self._icon_button("kill_button", "kill", "Kill this service's process")
+        # Nothing to kill until a poll reports a PID.
+        kill_button.setEnabled(False)
+        kill_button.clicked.connect(lambda _, s=svc: self._on_kill_clicked(s))
+        pid_layout.addWidget(kill_button)
+        self.table.setCellWidget(row, _PID_COL, pid_widget)
 
         actions_widget = QWidget()
         actions_layout = QHBoxLayout(actions_widget)
         actions_layout.setContentsMargins(0, 0, 0, 0)
 
-        stop_button = QPushButton("Stop")
-        stop_button.setObjectName("stop_button")
-        start_button = QPushButton("Start")
-        start_button.setObjectName("start_button")
-        restart_button = QPushButton("Restart")
-        restart_button.setObjectName("restart_button")
-
-        stop_button.clicked.connect(lambda _, r=row: self._on_row_action_clicked(r, "stop"))
-        start_button.clicked.connect(lambda _, r=row: self._on_row_action_clicked(r, "start"))
-        restart_button.clicked.connect(lambda _, r=row: self._on_row_action_clicked(r, "restart"))
-
-        for button in (stop_button, start_button, restart_button):
+        for action, tooltip in (("stop", "Stop"), ("start", "Start"), ("restart", "Restart")):
+            button = self._icon_button(f"{action}_button", action, tooltip)
+            button.clicked.connect(lambda _, s=svc, a=action: self._on_row_action_clicked(s, a))
             actions_layout.addWidget(button)
+
         self.table.setCellWidget(row, _ACTIONS_COL, actions_widget)
+
+        # The trash button sits in its own column rather than alongside the action
+        # buttons: those get disabled for a service that is not installed, which is
+        # exactly the case where removing it is what you want to do.
+        remove_widget = QWidget()
+        remove_layout = QHBoxLayout(remove_widget)
+        remove_layout.setContentsMargins(0, 0, 0, 0)
+        remove_button = self._icon_button(
+            "remove_button", "remove", "Remove this service from the list"
+        )
+        remove_button.clicked.connect(lambda _, s=svc: self._on_remove_clicked(s))
+        remove_layout.addWidget(remove_button)
+        self.table.setCellWidget(row, _REMOVE_COL, remove_widget)
+
+    def _pid_label(self, row: int) -> Optional[QLabel]:
+        widget = self.table.cellWidget(row, _PID_COL)
+        return None if widget is None else widget.findChild(QLabel, "pid_label")
+
+    def _kill_button(self, row: int) -> Optional[QPushButton]:
+        widget = self.table.cellWidget(row, _PID_COL)
+        return None if widget is None else widget.findChild(QPushButton, "kill_button")
+
+    def _set_item_text(self, item: QTableWidgetItem, text: str) -> None:
+        """Write to an item without the change coming back round as an edit."""
+        self.table.blockSignals(True)
+        item.setText(text)
+        self.table.blockSignals(False)
+
+    def _on_item_changed(self, item: QTableWidgetItem) -> None:
+        """Commit an in-place rename of a service's display name."""
+        if item.column() != _NAME_COL:
+            return
+        row = item.row()
+        if row >= len(self._services):
+            return
+
+        svc = self._services[row]
+        new_name = item.text().strip()
+        if not new_name:
+            # A blank label says nothing about which service the row is; there is
+            # no sensible empty state here, so put the old name back.
+            self._set_item_text(item, svc.display_name)
+            return
+
+        self._set_item_text(item, new_name)
+        if new_name == svc.display_name:
+            return
+        svc.display_name = new_name
+
+        try:
+            update_service_display_name(self._config_path, svc.name, new_name)
+        except ConfigError as exc:
+            # Mirrors the add and remove paths: the rename has already taken
+            # effect in this session, so warn rather than reverting it.
+            QMessageBox.warning(
+                self,
+                "Could Not Save Config",
+                f"The service was renamed for this session, but saving it failed: {exc}",
+            )
+
+    def _row_of(self, name: str) -> Optional[int]:
+        for row, svc in enumerate(self._services):
+            if svc.name == name:
+                return row
+        return None
 
     def _on_add_service_clicked(self) -> None:
         dialog = AddServiceDialog(
@@ -174,6 +359,41 @@ class MainWindow(QMainWindow):
                 f"The service was added for this session, but saving it failed: {exc}",
             )
 
+        self._set_bulk_buttons_enabled(True)
+        self._start_poll()
+
+    def _on_remove_clicked(self, svc: ServiceConfig) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Remove Service",
+            f"Remove '{svc.display_name}' from this list?\n\n"
+            "This only stops the app from controlling it. The Windows service "
+            "itself is left installed and running as it is.",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        row = self._row_of(svc.name)
+        if row is None:
+            return
+
+        self._services.pop(row)
+        self.table.removeRow(row)
+        # Otherwise re-adding the service would show its old PID until the next poll.
+        self._pids.pop(svc.name, None)
+
+        try:
+            remove_service_from_config(self._config_path, svc.name)
+        except ConfigError as exc:
+            # Mirrors the add path: the removal has already taken effect in this
+            # session, so warn rather than putting the row back.
+            QMessageBox.warning(
+                self,
+                "Could Not Save Config",
+                f"The service was removed for this session, but saving it failed: {exc}",
+            )
+
+        self._set_bulk_buttons_enabled(True)
         self._start_poll()
 
     def _append_log(self, line: str) -> None:
@@ -187,11 +407,16 @@ class MainWindow(QMainWindow):
         self._poll_worker.start()
 
     def _on_poll_finished(self, results: Dict[str, ServiceInfo]) -> None:
+        # Re-read the rows from the current service list: a removal may have landed
+        # while this poll was in flight.
         for row, svc in enumerate(self._services):
             info = results.get(svc.name)
             if info is None:
                 continue
-            self.table.item(row, _PID_COL).setText(str(info.pid) if info.pid else "—")
+            self._pids[svc.name] = info.pid
+            pid_label = self._pid_label(row)
+            if pid_label is not None:
+                pid_label.setText(str(info.pid) if info.pid else "—")
             status_item = self.table.item(row, _STATUS_COL)
             status_item.setText(info.status.value)
             status_item.setForeground(_STATUS_COLORS[info.status])
@@ -204,29 +429,60 @@ class MainWindow(QMainWindow):
         for button in actions_widget.findChildren(QPushButton):
             button.setEnabled(enabled)
 
-    def _on_row_action_clicked(self, row: int, action: str) -> None:
-        svc = self._services[row]
+        kill_button = self._kill_button(row)
+        if kill_button is not None:
+            # Killing needs a live PID on top of an idle row: a stopped service
+            # has no process to kill.
+            has_pid = row < len(self._services) and self._pids.get(self._services[row].name) is not None
+            kill_button.setEnabled(enabled and has_pid)
+
+    def _on_kill_clicked(self, svc: ServiceConfig) -> None:
+        pid = self._pids.get(svc.name)
+        if pid is None:
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Kill Process",
+            f"Kill process {pid} of '{svc.display_name}'?\n\n"
+            "The process is ended immediately, without giving the service a "
+            "chance to shut down. Anything it was in the middle of may be lost.",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        self._start_row_action(svc, lambda: self._controller.kill_service_process(svc, pid))
+
+    def _on_row_action_clicked(self, svc: ServiceConfig, action: str) -> None:
+        action_func = {
+            "stop": lambda: self._controller.stop_service(svc),
+            "start": lambda: self._controller.start_service(svc),
+            "restart": lambda: self._controller.restart_service(svc),
+        }[action]
+        self._start_row_action(svc, action_func)
+
+    def _start_row_action(self, svc: ServiceConfig, action_func) -> None:
+        row = self._row_of(svc.name)
+        if row is None:
+            return
+
         self._busy_services.add(svc.name)
         self._set_row_buttons_enabled(row, False)
         # Row and bulk actions are mutually exclusive: a bulk action started now
         # would drive this same service concurrently with the row action.
         self._set_bulk_buttons_enabled(False)
 
-        action_func = {
-            "stop": lambda: self._controller.stop_service(svc),
-            "start": lambda: self._controller.start_service(svc),
-            "restart": lambda: self._controller.restart_service(svc),
-        }[action]
-
         worker = ActionWorker(action_func)
-        worker.action_finished.connect(lambda result: self._on_row_action_finished(row, svc, result))
+        worker.action_finished.connect(lambda result: self._on_row_action_finished(svc, result))
         self._workers.append(worker)
         worker.finished.connect(lambda w=worker: self._workers.remove(w) if w in self._workers else None)
         worker.start()
 
-    def _on_row_action_finished(self, row: int, svc: ServiceConfig, result: ActionResult) -> None:
+    def _on_row_action_finished(self, svc: ServiceConfig, result: ActionResult) -> None:
         self._busy_services.discard(svc.name)
-        self._set_row_buttons_enabled(row, True)
+        row = self._row_of(svc.name)
+        if row is not None:
+            self._set_row_buttons_enabled(row, True)
         if not self._busy_services:
             # Only re-enable bulk once no other row action is still in flight.
             self._set_bulk_buttons_enabled(True)
@@ -262,19 +518,63 @@ class MainWindow(QMainWindow):
     def _set_bulk_buttons_enabled(self, enabled: bool) -> None:
         # Add Service is disabled alongside the bulk buttons: a bulk action holds a
         # reference to the service list, and growing it mid-run would change the set
-        # of services that action is working through.
-        for button in (
-            self.stop_all_button,
-            self.start_all_button,
-            self.restart_all_button,
-            self.add_service_button,
-        ):
+        # of services that action is working through. Removal is disabled for the
+        # same reason, plus a removed row would leave its worker reporting into a
+        # row that no longer exists.
+        for button in (self.stop_all_button, self.start_all_button, self.restart_all_button):
+            # Nothing to act on when the list is empty.
+            button.setEnabled(enabled and bool(self._services))
+        self.add_service_button.setEnabled(enabled)
+        for row in range(self.table.rowCount()):
+            self._set_remove_button_enabled(row, enabled)
+
+    def _set_remove_button_enabled(self, row: int, enabled: bool) -> None:
+        remove_widget = self.table.cellWidget(row, _REMOVE_COL)
+        if remove_widget is None:
+            return
+        for button in remove_widget.findChildren(QPushButton):
             button.setEnabled(enabled)
 
     def _on_bulk_action_finished(self, results: List[ActionResult]) -> None:
         self._busy_services.clear()
         self._set_bulk_buttons_enabled(True)
         self._start_poll()
+
+    def _changed_layout_fields(self) -> dict:
+        """The window and pane sizes worth writing back, skipping any that would
+        make the config unloadable or that the user never changed."""
+        fields = {}
+
+        sizes = list(self.splitter.sizes())
+        # A window closed before it was ever laid out reports zero-height panes.
+        # Persisting that would write a config the app then refuses to load.
+        if len(sizes) == 2 and all(size > 0 for size in sizes):
+            if sizes != self._app_config.splitter_sizes:
+                fields["splitter_sizes"] = sizes
+
+        # A maximized window would otherwise save the size of the screen, and
+        # reopen filling it without being maximized.
+        size = self.normalGeometry().size() if self.isMaximized() or self.isFullScreen() else self.size()
+        if size.width() >= MIN_WINDOW_DIMENSION and size.height() >= MIN_WINDOW_DIMENSION:
+            if size.width() != self._app_config.window_width:
+                fields["window_width"] = size.width()
+            if size.height() != self._app_config.window_height:
+                fields["window_height"] = size.height()
+
+        return fields
+
+    def _save_window_layout(self) -> None:
+        # Rewriting the config reformats it, so don't touch the file at all when
+        # nothing moved, and write everything that did move in one go.
+        fields = self._changed_layout_fields()
+        if not fields:
+            return
+        try:
+            update_config_fields(self._config_path, fields)
+        except ConfigError as exc:
+            # The user is on their way out; a dialog here would be in the way, and
+            # losing a pane position is not worth blocking the close for.
+            self._logger.warning("Could not save the window layout: %s", exc)
 
     def closeEvent(self, event) -> None:
         """Give in-flight worker threads a chance to finish before the window (and
@@ -286,4 +586,5 @@ class MainWindow(QMainWindow):
         for worker in list(self._workers):
             if worker.isRunning():
                 worker.wait(_WORKER_SHUTDOWN_WAIT_MS)
+        self._save_window_layout()
         event.accept()

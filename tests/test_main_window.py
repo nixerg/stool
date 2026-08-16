@@ -24,11 +24,22 @@ def _qapp():
     yield app
 
 
+@pytest.fixture(autouse=True)
+def _isolate_cwd(tmp_path, monkeypatch):
+    """Run every test from a scratch directory.
+
+    MainWindow defaults to the relative path "config.json", and closing a window
+    writes the splitter position back to it — from the repo root that would mean
+    the test suite rewriting the project's own config file."""
+    monkeypatch.chdir(tmp_path)
+
+
 class StubController:
     def __init__(self):
         self.poll_result = {}
         self.stop_calls = []
         self.stop_all_calls = []
+        self.kill_calls = []
         self.polled_names = []
 
     def poll_all(self, services):
@@ -38,6 +49,10 @@ class StubController:
     def stop_service(self, svc):
         self.stop_calls.append(svc.name)
         return ActionResult(svc.name, "stop", True, "stopped")
+
+    def kill_service_process(self, svc, pid):
+        self.kill_calls.append((svc.name, pid))
+        return ActionResult(svc.name, "kill", True, f"killed PID {pid}")
 
     def start_service(self, svc):
         return ActionResult(svc.name, "start", True, "started")
@@ -56,15 +71,15 @@ class StubController:
         return [ActionResult(s.name, "restart", True, "started") for s in services]
 
 
-def make_app_config():
+_DEFAULT_SERVICES = (("Spooler", "Print Spooler"), ("MyCustomSvc", "My Custom Service"))
+
+
+def make_app_config(services=_DEFAULT_SERVICES):
     return AppConfig(
         kill_timeout_seconds=30,
         poll_interval_seconds=2,
         log_file="unused.log",
-        services=[
-            ServiceConfig(name="Spooler", display_name="Print Spooler"),
-            ServiceConfig(name="MyCustomSvc", display_name="My Custom Service"),
-        ],
+        services=[ServiceConfig(name=name, display_name=display) for name, display in services],
     )
 
 
@@ -105,10 +120,10 @@ def test_poll_result_updates_pid_and_status_columns(qtbot):
     qtbot.addWidget(window)
 
     window.refresh_button.click()
-    qtbot.waitUntil(lambda: window.table.item(0, 1).text() == "4210", timeout=2000)
+    qtbot.waitUntil(lambda: pid_text(window, 0) == "4210", timeout=2000)
 
     assert window.table.item(0, 2).text() == "Running"
-    assert window.table.item(1, 1).text() == "—"
+    assert pid_text(window, 1) == "—"
     assert window.table.item(1, 2).text() == "Stopped"
 
 
@@ -495,3 +510,1023 @@ def test_add_service_button_is_disabled_while_a_row_action_runs(qtbot, tmp_path)
 
     release.set()
     qtbot.waitUntil(lambda: window.add_service_button.isEnabled(), timeout=5000)
+
+
+# --- removing a service -----------------------------------------------------
+
+_REMOVE_COL = 4
+
+_THREE_SERVICES = (
+    ("Spooler", "Print Spooler"),
+    ("MyCustomSvc", "My Custom Service"),
+    ("W32Time", "Windows Time"),
+)
+
+
+def remove_button(window, row):
+    return window.table.cellWidget(row, _REMOVE_COL).findChild(object, "remove_button")
+
+
+def confirm(monkeypatch, answer=True):
+    button = QMessageBox.StandardButton.Yes if answer else QMessageBox.StandardButton.No
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: button))
+
+
+def test_remove_button_removes_the_row_and_the_service(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    remove_button(window, 0).click()
+
+    assert window.table.rowCount() == 1
+    assert window.table.item(0, 0).text() == "My Custom Service"
+    assert [svc.name for svc in window._services] == ["MyCustomSvc"]
+
+
+def test_remove_button_cancelled_removes_nothing(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch, answer=False)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    remove_button(window, 0).click()
+
+    assert window.table.rowCount() == 2
+    assert [svc.name for svc in window._services] == ["Spooler", "MyCustomSvc"]
+
+
+def test_remove_writes_the_config_file(qtbot, tmp_path, monkeypatch):
+    import json
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+
+    remove_button(window, 0).click()
+
+    raw = json.loads(open(config_path, encoding="utf-8").read())
+    assert [e["name"] for e in raw["services"]] == ["MyCustomSvc"]
+
+
+def test_removing_a_middle_row_keeps_the_other_rows_actions_correct(qtbot, tmp_path, monkeypatch):
+    """The row index is no longer what identifies a service: after a removal every
+    row below shifts up, and its buttons must follow the service, not the index."""
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    names = [name for name, _ in _THREE_SERVICES]
+    controller = StubController()
+    window = MainWindow(
+        make_app_config(_THREE_SERVICES),
+        controller,
+        QtLogEmitter(),
+        write_config_file(tmp_path, names),
+    )
+    qtbot.addWidget(window)
+
+    remove_button(window, 1).click()
+
+    assert [window.table.item(r, 0).text() for r in range(2)] == ["Print Spooler", "Windows Time"]
+
+    window.table.cellWidget(1, 3).findChild(object, "stop_button").click()
+
+    qtbot.waitUntil(lambda: controller.stop_calls == ["W32Time"], timeout=2000)
+
+
+def test_removing_a_row_keeps_the_poll_updating_the_right_rows(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    names = [name for name, _ in _THREE_SERVICES]
+    controller = StubController()
+    controller.poll_result = {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
+        "W32Time": ServiceInfo("W32Time", ServiceStatus.STOPPED, None),
+    }
+    window = MainWindow(
+        make_app_config(_THREE_SERVICES),
+        controller,
+        QtLogEmitter(),
+        write_config_file(tmp_path, names),
+    )
+    qtbot.addWidget(window)
+
+    remove_button(window, 1).click()
+    window.refresh_button.click()
+
+    qtbot.waitUntil(lambda: window.table.item(1, 2).text() == "Stopped", timeout=2000)
+    assert pid_text(window, 0) == "4210"
+    assert "MyCustomSvc" not in controller.polled_names
+
+
+def test_removed_service_is_dropped_from_the_next_poll(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    remove_button(window, 0).click()
+    window.refresh_button.click()
+
+    qtbot.waitUntil(lambda: controller.polled_names == ["MyCustomSvc"], timeout=2000)
+
+
+def test_remove_button_is_disabled_while_a_row_action_runs(qtbot, tmp_path):
+    """Removing a service whose stop is still in flight would leave a worker
+    reporting back into a row that no longer exists."""
+    from ui.main_window import MainWindow
+
+    release = threading.Event()
+
+    class BlockingController(StubController):
+        def stop_service(self, svc):
+            release.wait(5)
+            return super().stop_service(svc)
+
+    window = MainWindow(
+        make_app_config(), BlockingController(), QtLogEmitter(), write_config_file(tmp_path)
+    )
+    qtbot.addWidget(window)
+
+    window.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+
+    assert remove_button(window, 0).isEnabled() is False
+    assert remove_button(window, 1).isEnabled() is False
+
+    release.set()
+    qtbot.waitUntil(lambda: remove_button(window, 0).isEnabled(), timeout=5000)
+
+
+def test_removing_the_last_service_empties_the_table_and_disables_bulk(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    window = MainWindow(
+        make_app_config((("Spooler", "Print Spooler"),)),
+        StubController(),
+        QtLogEmitter(),
+        write_config_file(tmp_path, ["Spooler"]),
+    )
+    qtbot.addWidget(window)
+
+    remove_button(window, 0).click()
+
+    assert window.table.rowCount() == 0
+    assert window._services == []
+    assert window.stop_all_button.isEnabled() is False
+    assert window.start_all_button.isEnabled() is False
+    assert window.restart_all_button.isEnabled() is False
+    # Adding is the only way back out of an empty list, so it stays available.
+    assert window.add_service_button.isEnabled() is True
+
+
+def test_adding_a_service_to_an_empty_list_re_enables_bulk(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    stub_dialog(monkeypatch, [ServiceConfig(name="W32Time", display_name="Windows Time")])
+    window = MainWindow(
+        make_app_config((("Spooler", "Print Spooler"),)),
+        StubController(),
+        QtLogEmitter(),
+        write_config_file(tmp_path, ["Spooler"]),
+    )
+    qtbot.addWidget(window)
+
+    remove_button(window, 0).click()
+    window.add_service_button.click()
+
+    assert window.table.rowCount() == 1
+    assert window.stop_all_button.isEnabled() is True
+
+
+def test_remove_config_write_failure_warns_but_removes_for_this_session(
+    qtbot, tmp_path, monkeypatch
+):
+    from ui.main_window import MainWindow
+    import ui.main_window as main_window_module
+    from config import ConfigError
+
+    confirm(monkeypatch)
+
+    def boom(path, name):
+        raise ConfigError("config.json is read-only")
+
+    monkeypatch.setattr(main_window_module, "remove_service_from_config", boom)
+    warnings = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda *a, **k: warnings.append(a[2]))
+    )
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    remove_button(window, 0).click()
+
+    assert window.table.rowCount() == 1
+    assert "read-only" in warnings[0]
+
+
+def test_remove_column_resizes_to_contents(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.table.columnCount() == 5
+    assert (
+        window.table.horizontalHeader().sectionResizeMode(_REMOVE_COL)
+        == QHeaderView.ResizeMode.ResizeToContents
+    )
+
+
+def test_not_installed_service_still_allows_removal(qtbot, tmp_path):
+    """A service that is not installed is exactly one you would want to remove, so
+    the status-driven disabling must not reach the trash button."""
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    controller.poll_result = {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.NOT_INSTALLED, None),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.RUNNING, 10),
+    }
+    window = MainWindow(make_app_config(), controller, QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.refresh_button.click()
+    qtbot.waitUntil(lambda: window.table.item(0, 2).text() == "Not Installed", timeout=2000)
+
+    assert remove_button(window, 0).isEnabled() is True
+
+
+# --- splitter ---------------------------------------------------------------
+
+
+def test_table_and_log_live_in_a_splitter(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.splitter.count() == 2
+    assert window.splitter.indexOf(window.log_view) == 1
+    # The table pane carries the buttons that act on the table, so they travel
+    # with it rather than staying pinned above the log.
+    assert window.splitter.widget(0).isAncestorOf(window.table)
+    assert window.splitter.widget(0).isAncestorOf(window.add_service_button)
+    assert window.splitter.widget(0).isAncestorOf(window.stop_all_button)
+
+
+def test_splitter_sizes_restored_from_config(qtbot):
+    """QSplitter rescales requested sizes to the height it actually has, so what
+    survives a restore is the proportion between the panes, not the pixel counts."""
+    from ui.main_window import MainWindow
+
+    app_config = make_app_config()
+    app_config.splitter_sizes = [430, 170]
+    window = MainWindow(app_config, StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    top, bottom = window.splitter.sizes()
+    assert top / (top + bottom) == pytest.approx(430 / 600, abs=0.01)
+
+
+def test_splitter_defaults_to_a_taller_table_pane_without_saved_sizes(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    top, bottom = window.splitter.sizes()
+    assert top > bottom
+
+
+def test_splitter_sizes_saved_on_close(qtbot, tmp_path, monkeypatch):
+    import json
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
+
+    window.close()
+
+    assert json.loads(open(config_path, encoding="utf-8").read())["splitter_sizes"] == [444, 222]
+
+
+def test_saved_splitter_sizes_can_be_loaded_again(qtbot, tmp_path, monkeypatch):
+    from config import load_config
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
+
+    window.close()
+
+    assert load_config(config_path).splitter_sizes == [444, 222]
+
+
+def test_degenerate_splitter_sizes_are_not_saved(qtbot, tmp_path, monkeypatch):
+    """A window closed before it was ever laid out reports a zero-height pane.
+    Writing that back would produce a config the app refuses to load."""
+    import json
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    monkeypatch.setattr(window.splitter, "sizes", lambda: [0, 0])
+
+    window.close()
+
+    assert "splitter_sizes" not in json.loads(open(config_path, encoding="utf-8").read())
+
+
+def test_close_survives_an_unwritable_config(qtbot, tmp_path, monkeypatch):
+    """Failing to save the layout must not block the window from closing."""
+    from ui.main_window import MainWindow
+    import ui.main_window as main_window_module
+    from config import ConfigError
+
+    def boom(path, fields):
+        raise ConfigError("config.json is read-only")
+
+    monkeypatch.setattr(main_window_module, "update_config_fields", boom)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+    window.show()
+
+    window.close()
+
+    assert window.isVisible() is False
+
+
+# --- button icons and table selection ---------------------------------------
+
+
+def test_row_action_buttons_show_icons_instead_of_text(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    actions_widget = window.table.cellWidget(0, 3)
+    for object_name, tooltip in (
+        ("stop_button", "Stop"),
+        ("start_button", "Start"),
+        ("restart_button", "Restart"),
+    ):
+        button = actions_widget.findChild(object, object_name)
+        assert button.text() == ""
+        assert button.icon().isNull() is False
+        assert button.toolTip() == tooltip
+
+
+def test_bulk_buttons_keep_their_text_labels(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.stop_all_button.text() == "Stop All"
+    assert window.start_all_button.text() == "Start All"
+    assert window.restart_all_button.text() == "Restart All"
+
+
+def test_table_cells_cannot_be_selected(qtbot):
+    """Selection stays off even though the name column is now editable — nothing
+    in this table is worth selecting, and renaming does not need it."""
+    from PySide6.QtWidgets import QAbstractItemView
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.table.selectionMode() == QAbstractItemView.SelectionMode.NoSelection
+
+
+def test_unchanged_splitter_position_does_not_rewrite_the_config(qtbot, tmp_path, monkeypatch):
+    """Rewriting the config reformats it, so an untouched divider must leave the
+    file byte-for-byte alone."""
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    app_config = make_app_config()
+    app_config.splitter_sizes = [444, 222]
+    window = MainWindow(app_config, StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
+    before = open(config_path, encoding="utf-8").read()
+
+    window.close()
+
+    assert open(config_path, encoding="utf-8").read() == before
+
+
+def test_moved_splitter_position_does_rewrite_the_config(qtbot, tmp_path, monkeypatch):
+    import json
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    app_config = make_app_config()
+    app_config.splitter_sizes = [444, 222]
+    window = MainWindow(app_config, StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    monkeypatch.setattr(window.splitter, "sizes", lambda: [300, 366])
+
+    window.close()
+
+    assert json.loads(open(config_path, encoding="utf-8").read())["splitter_sizes"] == [300, 366]
+
+
+# --- renaming, killing, and the header --------------------------------------
+
+_NAME_COL, _PID_COL, _STATUS_COL = 0, 1, 2
+
+
+def pid_label(window, row):
+    from PySide6.QtWidgets import QLabel
+
+    return window.table.cellWidget(row, _PID_COL).findChild(QLabel, "pid_label")
+
+
+def pid_text(window, row):
+    return pid_label(window, row).text()
+
+
+def kill_button(window, row):
+    return window.table.cellWidget(row, _PID_COL).findChild(object, "kill_button")
+
+
+def poll_with_pids(qtbot, window, controller, pids):
+    controller.poll_result = {
+        name: ServiceInfo(name, ServiceStatus.RUNNING if pid else ServiceStatus.STOPPED, pid)
+        for name, pid in pids.items()
+    }
+    window.refresh_button.click()
+    first = next(iter(pids))
+    expected = str(pids[first]) if pids[first] else "—"
+    qtbot.waitUntil(lambda: pid_text(window, 0) == expected, timeout=2000)
+
+
+def test_service_name_column_is_editable_by_double_click(qtbot):
+    from PySide6.QtWidgets import QAbstractItemView
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.table.editTriggers() & QAbstractItemView.EditTrigger.DoubleClicked
+
+
+def test_only_the_name_column_is_editable(qtbot):
+    from PySide6.QtCore import Qt
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.table.item(0, _NAME_COL).flags() & Qt.ItemFlag.ItemIsEditable
+    assert not (window.table.item(0, _STATUS_COL).flags() & Qt.ItemFlag.ItemIsEditable)
+
+
+def test_editing_the_name_renames_the_service(qtbot, tmp_path):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.table.item(0, _NAME_COL).setText("Printing")
+
+    assert window._services[0].display_name == "Printing"
+    assert window._services[1].display_name == "My Custom Service"
+
+
+def test_editing_the_name_writes_the_config(qtbot, tmp_path):
+    import json
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+
+    window.table.item(0, _NAME_COL).setText("Printing")
+
+    entries = json.loads(open(config_path, encoding="utf-8").read())["services"]
+    assert entries[0] == {"name": "Spooler", "display_name": "Printing"}
+
+
+def test_a_blank_name_reverts_to_the_previous_one(qtbot, tmp_path):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.table.item(0, _NAME_COL).setText("   ")
+
+    assert window.table.item(0, _NAME_COL).text() == "Print Spooler"
+    assert window._services[0].display_name == "Print Spooler"
+
+
+def test_surrounding_whitespace_is_trimmed_from_a_new_name(qtbot, tmp_path):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    window.table.item(0, _NAME_COL).setText("  Printing  ")
+
+    assert window.table.item(0, _NAME_COL).text() == "Printing"
+    assert window._services[0].display_name == "Printing"
+
+
+def test_renaming_a_service_not_yet_in_the_config_still_renames_it(qtbot, tmp_path):
+    """A service added but not persisted has no entry to rewrite; the rename must
+    still take effect in the session rather than blowing up."""
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path, service_names=("Spooler",))
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+
+    window.table.item(1, _NAME_COL).setText("Renamed")
+
+    assert window._services[1].display_name == "Renamed"
+
+
+def test_rename_config_write_failure_warns_but_keeps_the_name(qtbot, tmp_path, monkeypatch):
+    import ui.main_window as main_window_module
+    from config import ConfigError
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+
+    def boom(*args, **kwargs):
+        raise ConfigError("disk is full")
+
+    monkeypatch.setattr(main_window_module, "update_service_display_name", boom)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: warnings.append(a)))
+
+    window.table.item(0, _NAME_COL).setText("Printing")
+
+    assert warnings, "the failed write was not reported"
+    assert window._services[0].display_name == "Printing"
+
+
+def test_poll_updates_do_not_disturb_the_service_names(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
+
+    assert window.table.item(0, _NAME_COL).text() == "Print Spooler"
+    assert window._services[0].display_name == "Print Spooler"
+
+
+def test_pid_column_shows_the_pid_next_to_a_kill_button(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert pid_text(window, 0) == "—"
+    assert kill_button(window, 0) is not None
+
+    poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
+
+    assert pid_text(window, 0) == "4210"
+
+
+def test_kill_button_is_disabled_until_a_pid_is_known(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert kill_button(window, 0).isEnabled() is False
+
+    poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
+
+    assert kill_button(window, 0).isEnabled() is True
+    assert kill_button(window, 1).isEnabled() is False
+
+
+def test_kill_button_confirms_then_kills_the_pid(qtbot, monkeypatch):
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
+    confirm(monkeypatch)
+
+    kill_button(window, 0).click()
+
+    qtbot.waitUntil(lambda: controller.kill_calls == [("Spooler", 4210)], timeout=2000)
+
+
+def test_kill_button_cancelled_kills_nothing(qtbot, monkeypatch):
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
+    confirm(monkeypatch, answer=False)
+
+    kill_button(window, 0).click()
+
+    assert controller.kill_calls == []
+
+
+def test_kill_button_is_disabled_while_a_row_action_runs(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    release = threading.Event()
+
+    def slow_stop(svc):
+        release.wait(timeout=5)
+        return ActionResult(svc.name, "stop", True, "stopped")
+
+    controller.stop_service = slow_stop
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
+
+    window.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+
+    assert kill_button(window, 0).isEnabled() is False
+    release.set()
+    qtbot.waitUntil(lambda: kill_button(window, 0).isEnabled(), timeout=5000)
+
+
+def test_removing_a_service_keeps_the_kill_buttons_on_the_right_rows(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    controller = StubController()
+    names = [name for name, _ in _THREE_SERVICES]
+    window = MainWindow(
+        make_app_config(_THREE_SERVICES),
+        controller,
+        QtLogEmitter(),
+        write_config_file(tmp_path, names),
+    )
+    qtbot.addWidget(window)
+    poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": 111, "W32Time": 222})
+
+    remove_button(window, 1).click()
+    kill_button(window, 1).click()
+
+    qtbot.waitUntil(lambda: controller.kill_calls == [("W32Time", 222)], timeout=2000)
+
+
+def test_table_header_is_darker_than_the_rows(qtbot):
+    from PySide6.QtGui import QColor, QImage
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    header = window.table.horizontalHeader()
+    image = QImage(header.size(), QImage.Format.Format_ARGB32)
+    header.render(image)
+    header_color = QColor(image.pixelColor(header.width() // 2, header.height() // 2))
+
+    row_color = window.table.palette().base().color()
+    assert header_color.lightness() < row_color.lightness() - 20, (
+        f"header {header_color.name()} is not clearly darker than rows {row_color.name()}"
+    )
+
+
+def double_click_cell(qtbot, window, row, col):
+    """Double-click a cell the way a mouse does.
+
+    QTest.mouseDClick on its own does not open an editor: the view only treats a
+    double-click as one when the index was already pressed, which a real click
+    sequence does and the synthetic double-click alone does not."""
+    from PySide6.QtCore import Qt
+
+    table = window.table
+    pos = table.visualRect(table.model().index(row, col)).center()
+    qtbot.mousePress(table.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    qtbot.mouseRelease(table.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    qtbot.mouseDClick(table.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+
+
+def test_double_clicking_a_name_opens_an_editor_in_place(qtbot):
+    """The point of the feature: not just that the item is editable, but that a
+    double-click on it actually starts an edit."""
+    from PySide6.QtWidgets import QAbstractItemView
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    double_click_cell(qtbot, window, 0, _NAME_COL)
+
+    assert window.table.state() == QAbstractItemView.State.EditingState
+
+
+def test_double_clicking_the_status_column_does_not_open_an_editor(qtbot):
+    from PySide6.QtWidgets import QAbstractItemView
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    double_click_cell(qtbot, window, 0, _STATUS_COL)
+
+    assert window.table.state() != QAbstractItemView.State.EditingState
+
+
+def test_an_edit_committed_through_the_editor_renames_the_service(qtbot, tmp_path):
+    from PySide6.QtCore import Qt
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    double_click_cell(qtbot, window, 0, _NAME_COL)
+    editor = window.table.focusWidget()
+    editor.setText("Printing")
+    qtbot.keyClick(editor, Qt.Key.Key_Return)
+    # The delegate commits the editor through a queued call, so the rename only
+    # lands once the event loop has turned over.
+    qtbot.waitUntil(lambda: window.table.item(0, _NAME_COL).text() == "Printing", timeout=2000)
+
+    assert window._services[0].display_name == "Printing"
+
+
+def test_an_edit_abandoned_with_escape_keeps_the_old_name(qtbot, tmp_path):
+    from PySide6.QtCore import Qt
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    double_click_cell(qtbot, window, 0, _NAME_COL)
+    editor = window.table.focusWidget()
+    editor.setText("Printing")
+    qtbot.keyClick(editor, Qt.Key.Key_Escape)
+    qtbot.wait(50)
+
+    assert window._services[0].display_name == "Print Spooler"
+    assert window.table.item(0, _NAME_COL).text() == "Print Spooler"
+
+
+# --- schematic buttons, PID width, remembered geometry ----------------------
+
+
+def render_table(window):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+
+    viewport = window.table.viewport()
+    image = QImage(viewport.size(), QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.white)
+    viewport.render(image)
+    return image
+
+
+def cell_colors(window, image, row, col):
+    rect = window.table.visualRect(window.table.model().index(row, col))
+    y = rect.center().y()
+    return [image.pixelColor(x, y).name() for x in range(rect.left(), rect.right() + 1)]
+
+
+def background_color(colors):
+    from collections import Counter
+
+    return Counter(colors).most_common(1)[0][0]
+
+
+def row_buttons(window, row):
+    from PySide6.QtWidgets import QPushButton
+
+    buttons = []
+    for col in (_PID_COL, 3, _REMOVE_COL):
+        widget = window.table.cellWidget(row, col)
+        buttons.extend(widget.findChildren(QPushButton))
+    return buttons
+
+
+def test_row_buttons_paint_no_button_face(qtbot):
+    """Schematic means line art on the row, not a strip of raised buttons: the
+    cells holding buttons must look like the cells that do not."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    image = render_table(window)
+    plain = background_color(cell_colors(window, image, 0, _NAME_COL))
+
+    for col in (3, _REMOVE_COL):
+        assert background_color(cell_colors(window, image, 0, col)) == plain, \
+            f"column {col} paints a button face behind its icons"
+
+
+def test_row_button_icons_are_monochrome_line_art(qtbot):
+    """One flat colour, and only a little of the box inked — no filled shapes."""
+    from PySide6.QtCore import QSize
+    from ui.icons import ICON_SIZE
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    for button in row_buttons(window, 0):
+        image = button.icon().pixmap(QSize(ICON_SIZE, ICON_SIZE)).toImage()
+        inked = [
+            image.pixelColor(x, y)
+            for y in range(image.height())
+            for x in range(image.width())
+            if image.pixelColor(x, y).alpha() > 150
+        ]
+        assert inked, f"{button.objectName()} has a blank icon"
+        assert inked and len({(c.red(), c.green(), c.blue()) for c in inked}) <= 4, \
+            f"{button.objectName()} is not monochrome"
+        assert len(inked) < image.width() * image.height() / 3, \
+            f"{button.objectName()} is a filled shape, not line art"
+
+
+def test_every_row_button_carries_an_icon_and_no_text(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    for button in row_buttons(window, 0):
+        assert button.text() == ""
+        assert button.icon().isNull() is False
+        assert button.toolTip() != ""
+
+
+def test_pid_column_is_wide_enough_for_a_six_digit_pid(qtbot):
+    """The PID cell holds a widget, so the column cannot size itself to its
+    contents the way an item column does — it was clipping the number."""
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    poll_with_pids(qtbot, window, controller, {"Spooler": 482910, "MyCustomSvc": None})
+    label = pid_label(window, 0)
+
+    assert label.text() == "482910"
+    # The label is only re-laid out once the event loop turns over, so measuring
+    # it straight after the poll reads a stale width.
+    qtbot.waitUntil(
+        lambda: label.width() >= label.sizeHint().width(),
+        timeout=2000,
+    )
+
+
+def test_window_size_is_saved_on_close(qtbot, tmp_path):
+    import json
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    window.resize(1000, 640)
+
+    window.close()
+
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert (saved["window_width"], saved["window_height"]) == (1000, 640)
+
+
+def test_saved_window_size_is_restored(qtbot, tmp_path):
+    from config import load_config
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    window.resize(1000, 640)
+    window.close()
+
+    restored = MainWindow(load_config(config_path), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(restored)
+
+    assert (restored.width(), restored.height()) == (1000, 640)
+
+
+def test_unchanged_window_size_does_not_rewrite_the_config(qtbot, tmp_path, monkeypatch):
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    app_config = make_app_config()
+    app_config.splitter_sizes = [444, 222]
+    window = MainWindow(app_config, StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
+    before = open(config_path, encoding="utf-8").read()
+
+    window.close()
+
+    assert open(config_path, encoding="utf-8").read() == before
+
+
+def test_a_window_smaller_than_the_minimum_is_not_saved(qtbot, tmp_path):
+    """load_config rejects dimensions under the minimum, so saving one would
+    leave a config the app then refuses to start from."""
+    import json
+    from config import MIN_WINDOW_DIMENSION
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    window.setMinimumSize(1, 1)
+    window.resize(MIN_WINDOW_DIMENSION - 100, MIN_WINDOW_DIMENSION - 100)
+
+    window.close()
+
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert saved.get("window_width", 1100) >= MIN_WINDOW_DIMENSION
+    assert saved.get("window_height", 750) >= MIN_WINDOW_DIMENSION
+
+
+def test_a_maximized_window_saves_the_size_it_would_restore_to(qtbot, tmp_path):
+    """Saving the maximized size would reopen a window that fills the screen but
+    is not maximized, which is not what was on screen when it closed."""
+    import json
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    window.resize(1000, 640)
+    window.show()
+    qtbot.waitExposed(window)
+    window.showMaximized()
+    qtbot.waitUntil(lambda: window.isMaximized(), timeout=2000)
+
+    window.close()
+
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert (saved["window_width"], saved["window_height"]) == (1000, 640)
+
+
+def test_splitter_and_window_size_are_written_in_one_go(qtbot, tmp_path, monkeypatch):
+    """Both live in the same file; two writes would reformat it twice on close."""
+    import config as config_module
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    window.resize(1000, 640)
+    monkeypatch.setattr(window.splitter, "sizes", lambda: [300, 366])
+
+    writes = []
+    real_write = config_module.update_config_fields
+    monkeypatch.setattr(
+        config_module, "update_config_fields",
+        lambda path, fields: (writes.append(fields), real_write(path, fields))[1],
+    )
+    import ui.main_window as main_window_module
+    monkeypatch.setattr(main_window_module, "update_config_fields", config_module.update_config_fields)
+
+    window.close()
+
+    assert len(writes) == 1, f"the config was written {len(writes)} times on close"
+    assert writes[0]["splitter_sizes"] == [300, 366]
+    assert writes[0]["window_width"] == 1000

@@ -6,11 +6,33 @@
   "window_width": 1100,
   "window_height": 750,
   "services": [
-    { "name": "Training simulator configuration server v0.1", "display_name": "Configuration server" },
-    { "name": "Training simulator license server v0.1", "display_name": "License server" },
-    { "name": "Training simulator logging server v0.1", "display_name": "Logging server" },
-    { "name": "Training simulator network host broker v0.1", "display_name": "Network host broker" },
-    { "name": "Training simulator network server v0.1", "display_name": "Network server" },
-    { "name": "Training simulator tracing server v0.1", "display_name": "Tracing server" }
+    {
+      "name": "Training simulator configuration server v0.1",
+      "display_name": "Configuration server"
+    },
+    {
+      "name": "Training simulator license server v0.1",
+      "display_name": "License server"
+    },
+    {
+      "name": "Training simulator logging server v0.1",
+      "display_name": "Logging server"
+    },
+    {
+      "name": "Training simulator network host broker v0.1",
+      "display_name": "Network host broker"
+    },
+    {
+      "name": "Training simulator network server v0.1",
+      "display_name": "Network server"
+    },
+    {
+      "name": "Training simulator tracing server v0.1",
+      "display_name": "Training simulator tracing server"
+    }
+  ],
+  "splitter_sizes": [
+    546,
+    181
   ]
 }
