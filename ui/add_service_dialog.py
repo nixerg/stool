@@ -91,6 +91,9 @@ class AddServiceDialog(QDialog):
             _DISMISS_COL, QHeaderView.ResizeMode.ResizeToContents
         )
         self.table.verticalHeader().setVisible(False)
+        # Qt bolds the header section above the current cell; there is nothing
+        # a column heading needs to say about which row is selected.
+        self.table.horizontalHeader().setHighlightSections(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -184,6 +187,10 @@ class AddServiceDialog(QDialog):
             self.table.setCellWidget(row, _DISMISS_COL, dismiss_button)
         self.table.blockSignals(False)
 
+        # Clear first, then put the selection back only if that service is still
+        # on screen. Left alone, the highlight stays on the position the old row
+        # held and lands on whichever service now occupies it.
+        self._clear_selection()
         if selected_name is not None:
             self._reselect(selected_name)
         self._update_button_states()
@@ -201,6 +208,12 @@ class AddServiceDialog(QDialog):
         if not self.table.selectionModel().isRowSelected(row):
             return None
         return self._rows[row].name
+
+    def _clear_selection(self) -> None:
+        self.table.clearSelection()
+        # The current cell outlives the selection and would be restored as one by
+        # a later keypress, so it goes too.
+        self.table.setCurrentCell(-1, -1)
 
     def _reselect(self, name: str) -> None:
         """Restore the selection after a rebuild, so an auto-refresh doesn't yank
@@ -253,8 +266,7 @@ class AddServiceDialog(QDialog):
         the filter and the dismissed rows away with it; Close and the window's X
         are the ways out."""
         if event.key() == Qt.Key.Key_Escape:
-            self.table.clearSelection()
-            self.table.setCurrentCell(-1, -1)
+            self._clear_selection()
             event.accept()
             return
         super().keyPressEvent(event)

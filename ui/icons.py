@@ -24,9 +24,11 @@ QPushButton {
 }
 QPushButton:hover:enabled {
     background: rgba(127, 127, 127, 60);
+    border-radius: 4px;
 }
 QPushButton:pressed:enabled {
     background: rgba(127, 127, 127, 110);
+    border-radius: 4px;
 }
 """
 
@@ -53,6 +55,11 @@ def _draw_start(painter: QPainter, box: QRectF) -> None:
 _RESTART_START_ANGLE = 60
 _RESTART_SPAN = 280
 
+# As a fraction of the glyph's width. A short arrowhead reads as a nick in the
+# arc at 16px rather than as a direction.
+_RESTART_ARROW_ARM = 0.42
+_RESTART_ARROW_SPREAD = 26
+
 
 def _draw_restart(painter: QPainter, box: QRectF) -> None:
     # An open circle with an arrowhead on the loose end: a full ring would read
@@ -67,14 +74,18 @@ def _draw_restart(painter: QPainter, box: QRectF) -> None:
         box.center().x() + (box.width() / 2) * math.cos(radians),
         box.center().y() - (box.height() / 2) * math.sin(radians),
     )
-    arm = box.width() * 0.32
-    tangent = end_angle + 90
-    for splay in (140, -140):
-        direction = math.radians(tangent + splay)
-        painter.drawLine(
-            tip,
-            QPointF(tip.x() + arm * math.cos(direction), tip.y() - arm * math.sin(direction)),
+    # A solid head rather than two more strokes: at this size an outlined V of
+    # the same weight as the arc just reads as a hook on the end of it.
+    arm = box.width() * _RESTART_ARROW_ARM
+    backwards = end_angle + 90 + 180
+    head = QPainterPath(tip)
+    for splay in (_RESTART_ARROW_SPREAD, -_RESTART_ARROW_SPREAD):
+        direction = math.radians(backwards + splay)
+        head.lineTo(
+            QPointF(tip.x() + arm * math.cos(direction), tip.y() - arm * math.sin(direction))
         )
+    head.closeSubpath()
+    painter.fillPath(head, painter.pen().color())
 
 
 def _draw_cross(painter: QPainter, box: QRectF) -> None:
@@ -103,6 +114,14 @@ def _draw_trash(painter: QPainter, box: QRectF) -> None:
     body.lineTo(QPointF(box.right() - taper * 1.5, box.bottom()))
     body.lineTo(QPointF(box.right() - taper * 0.5, lid_y))
     painter.drawPath(body)
+
+    # The two ribs down the inside, which is what makes an outline read as a
+    # bin rather than as a bucket or a cup.
+    rib_top = lid_y + box.height() * 0.15
+    rib_bottom = box.bottom() - box.height() * 0.1
+    for offset in (-1, 1):
+        x = box.center().x() + offset * box.width() * 0.18
+        painter.drawLine(QPointF(x, rib_top), QPointF(x, rib_bottom))
 
 
 _DRAWERS = {

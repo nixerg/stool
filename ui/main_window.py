@@ -72,6 +72,14 @@ QHeaderView::section {
 }
 """
 
+# Nothing in this table can be selected, so the hover highlight the native styles
+# paint under the pointer promises an interaction the row does not have.
+_TABLE_STYLE = """
+QTableWidget::item:hover {
+    background: transparent;
+}
+"""
+
 
 class MainWindow(QMainWindow):
     def __init__(
@@ -125,6 +133,10 @@ class MainWindow(QMainWindow):
         self.table.horizontalHeader().setSectionResizeMode(_PID_COL, QHeaderView.ResizeMode.Fixed)
         self.table.setColumnWidth(_PID_COL, self._pid_column_width())
         self.table.horizontalHeader().setStyleSheet(_HEADER_STYLE)
+        # Qt bolds the header section above the current cell, which here means a
+        # heading changing weight as a side effect of clicking a row.
+        self.table.horizontalHeader().setHighlightSections(False)
+        self.table.setStyleSheet(_TABLE_STYLE)
         self.table.verticalHeader().setVisible(False)
         # The table is a control surface, not a document: apart from the name,
         # every cell is either a live readout or a button, so there is nothing

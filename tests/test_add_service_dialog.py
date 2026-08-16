@@ -527,3 +527,48 @@ def _close_to(color, reference, tolerance=30):
             (reference.red(), reference.green(), reference.blue()),
         )
     )
+
+
+def test_filtering_out_the_selected_service_clears_the_selection(qtbot):
+    """Otherwise the highlight is left behind on whichever row inherits that
+    position, and the Add button acts on something you cannot see."""
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+    dialog.table.selectRow(1)
+
+    dialog.filter_edit.setText("Alpha")
+
+    assert dialog.table.selectedItems() == []
+    assert dialog.table.currentRow() == -1
+    assert dialog.add_button.isEnabled() is False
+
+
+def test_filtering_keeps_a_selection_that_still_matches(qtbot):
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+    dialog.table.selectRow(1)
+
+    dialog.filter_edit.setText("e")
+
+    assert dialog.table.item(dialog.table.currentRow(), _NAME_COL).text() == "Beta"
+    assert dialog.add_button.isEnabled() is True
+
+
+def test_no_row_is_left_highlighted_after_the_selection_is_filtered_out(qtbot):
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    dialog.table.selectRow(1)
+    selected = background_color(cell_colors(dialog, render_table(dialog), 1, _DISMISS_COL))
+
+    dialog.filter_edit.setText("Alpha")
+    image = render_table(dialog)
+
+    assert background_color(cell_colors(dialog, image, 0, _DISMISS_COL)) != selected
+
+
+def test_dialog_header_does_not_bold_its_sections(qtbot):
+    dialog = make_dialog(qtbot)
+
+    assert dialog.table.horizontalHeader().highlightSections() is False

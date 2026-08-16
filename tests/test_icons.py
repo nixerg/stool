@@ -81,7 +81,11 @@ def test_icons_are_drawn_in_the_requested_colour(name):
 
 @pytest.mark.parametrize("name", _NAMES)
 def test_icons_are_line_art_rather_than_filled_shapes(name):
-    """Thin strokes, not solid blocks: no more than a third of the box is inked."""
+    """Thin strokes, not solid blocks.
+
+    The bar is only half the box: at 16 pixels a stroke and its antialiasing are
+    a large share of a small glyph, and the densest of these — the trash can,
+    with a lid and two ribs — reaches about 40%. A filled shape would be at 100%."""
     from ui.icons import ICON_SIZE, line_icon
 
     image = line_icon(name, QColor("black")).pixmap(QSize(ICON_SIZE, ICON_SIZE)).toImage()
@@ -93,7 +97,7 @@ def test_icons_are_line_art_rather_than_filled_shapes(name):
         for x in range(image.width())
         if image.pixelColor(x, y).alpha() > 0
     )
-    assert inked < total / 3, f"the {name} icon is filled in, not drawn in lines"
+    assert inked < total / 2, f"the {name} icon is filled in, not drawn in lines"
 
 
 def test_unknown_icon_name_is_rejected():
@@ -101,3 +105,29 @@ def test_unknown_icon_name_is_rejected():
 
     with pytest.raises(KeyError):
         line_icon("nonsense", QColor("black"))
+
+
+def _ink_runs_across(image, y):
+    """Count the separate inked strokes crossed by a horizontal line."""
+    runs = 0
+    inside = False
+    for x in range(image.width()):
+        inked = image.pixelColor(x, y).alpha() > 40
+        if inked and not inside:
+            runs += 1
+        inside = inked
+    return runs
+
+
+def test_trash_can_has_two_lines_inside_it():
+    """Walls plus two interior strokes: four crossings across the middle of the
+    can, where an empty outline would give two."""
+    from ui.icons import ICON_SIZE, line_icon
+
+    scale = 8
+    image = line_icon("remove", QColor("black"), ratio=scale).pixmap(
+        QSize(ICON_SIZE * scale, ICON_SIZE * scale)
+    ).toImage()
+
+    # Two thirds down the box, clear of the lid and of the base.
+    assert _ink_runs_across(image, int(image.height() * 0.66)) == 4

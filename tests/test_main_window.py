@@ -1530,3 +1530,47 @@ def test_splitter_and_window_size_are_written_in_one_go(qtbot, tmp_path, monkeyp
     assert len(writes) == 1, f"the config was written {len(writes)} times on close"
     assert writes[0]["splitter_sizes"] == [300, 366]
     assert writes[0]["window_width"] == 1000
+
+
+def test_main_header_does_not_bold_its_sections(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.table.horizontalHeader().highlightSections() is False
+
+
+def test_hovering_a_row_does_not_change_its_background(qtbot):
+    """Nothing in this table can be selected, so a hover highlight promises an
+    interaction the row does not have."""
+    from PySide6.QtCore import QEvent, QPoint, Qt
+    from PySide6.QtGui import QHoverEvent
+    from PySide6.QtWidgets import QApplication
+
+    window = MainWindow_(qtbot)
+    table = window.table
+    rect = table.visualRect(table.model().index(0, _NAME_COL))
+
+    before = background_color(cell_colors(window, render_table(window), 0, _NAME_COL))
+
+    QApplication.sendEvent(
+        table.viewport(),
+        QHoverEvent(QEvent.Type.HoverMove, rect.center(), QPoint(-1, -1), rect.center()),
+    )
+    qtbot.mouseMove(table.viewport(), rect.center())
+    QApplication.processEvents()
+
+    after = background_color(cell_colors(window, render_table(window), 0, _NAME_COL))
+
+    assert after == before, "the row changed colour under the mouse"
+
+
+def MainWindow_(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    return window
