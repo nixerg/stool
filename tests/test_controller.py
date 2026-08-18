@@ -396,10 +396,15 @@ def test_stop_service_reports_no_wait_when_the_service_is_already_stopped():
 
 def test_stop_service_ends_the_wait_when_the_backend_starts_erroring():
     """The loop breaks out early here; a countdown left running on a row whose
-    action has finished is worse than no countdown."""
+    action has finished is worse than no countdown.
+
+    No PID is known, so the kill path cannot run and open an AFTER_KILL wait of
+    its own — the ended event this asserts on can only be the graceful one's."""
+    from controller import StopPhase
+
     backend = FakeBackend()
     backend.status_sequence["Spooler"] = [
-        ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
+        ServiceInfo("Spooler", ServiceStatus.RUNNING, None),
         RuntimeError("rpc server unavailable"),
     ]
     controller = make_controller(backend, default_kill_timeout=30)
@@ -407,7 +412,11 @@ def test_stop_service_ends_the_wait_when_the_backend_starts_erroring():
 
     controller.stop_service(SVC, wait)
 
-    assert ("ended", "Spooler") in wait.events
+    assert wait.events == [
+        ("started", "Spooler", StopPhase.GRACEFUL, 30),
+        ("ended", "Spooler"),
+    ]
+    assert backend.killed_pids == []
 
 
 def test_cancelling_the_graceful_wait_kills_without_waiting_out_the_timeout():
