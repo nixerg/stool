@@ -46,7 +46,7 @@ class StubController:
         self.polled_names = [svc.name for svc in services]
         return dict(self.poll_result)
 
-    def stop_service(self, svc):
+    def stop_service(self, svc, wait=None):
         self.stop_calls.append(svc.name)
         return ActionResult(svc.name, "stop", True, "stopped")
 
@@ -57,17 +57,17 @@ class StubController:
     def start_service(self, svc):
         return ActionResult(svc.name, "start", True, "started")
 
-    def restart_service(self, svc):
+    def restart_service(self, svc, wait=None):
         return ActionResult(svc.name, "restart", True, "started")
 
-    def stop_all(self, services):
+    def stop_all(self, services, wait=None):
         self.stop_all_calls.append([s.name for s in services])
         return [ActionResult(s.name, "stop", True, "stopped") for s in services]
 
     def start_all(self, services):
         return [ActionResult(s.name, "start", True, "started") for s in services]
 
-    def restart_all(self, services):
+    def restart_all(self, services, wait=None):
         return [ActionResult(s.name, "restart", True, "started") for s in services]
 
 
@@ -224,7 +224,7 @@ def test_row_action_disables_bulk_buttons_until_it_finishes(qtbot):
     release = threading.Event()
 
     class BlockingController(StubController):
-        def stop_service(self, svc):
+        def stop_service(self, svc, wait=None):
             release.wait(5)
             return super().stop_service(svc)
 
@@ -252,7 +252,7 @@ def test_bulk_buttons_stay_disabled_while_another_row_action_is_in_flight(qtbot)
     release = threading.Event()
 
     class BlockingController(StubController):
-        def stop_service(self, svc):
+        def stop_service(self, svc, wait=None):
             if svc.name == "MyCustomSvc":
                 release.wait(5)
             return super().stop_service(svc)
@@ -508,7 +508,7 @@ def test_add_service_button_is_disabled_while_a_row_action_runs(qtbot, tmp_path)
     release = threading.Event()
 
     class BlockingController(StubController):
-        def stop_service(self, svc):
+        def stop_service(self, svc, wait=None):
             release.wait(5)
             return super().stop_service(svc)
 
@@ -660,7 +660,7 @@ def test_remove_button_is_disabled_while_a_row_action_runs(qtbot, tmp_path):
     release = threading.Event()
 
     class BlockingController(StubController):
-        def stop_service(self, svc):
+        def stop_service(self, svc, wait=None):
             release.wait(5)
             return super().stop_service(svc)
 
@@ -1701,3 +1701,140 @@ def test_refresh_age_counts_up_from_the_last_poll(qtbot):
     window._update_refresh_age()
 
     assert window.refresh_age_label.text() == "refreshed 5s ago"
+
+
+# --- the countdown and the interruptible kill button ------------------------
+
+
+class WaitingController(StubController):
+    """Stops by reporting a graceful wait and then polling for cancellation, the
+    way the real controller does, so a test can look at the row mid-wait."""
+
+    def __init__(self, phase=None, seconds=30):
+        super().__init__()
+        from controller import StopPhase
+
+        self.phase = phase or StopPhase.GRACEFUL
+        self.seconds = seconds
+        self.was_cancelled = False
+        self.finish = threading.Event()
+
+    def stop_service(self, svc, wait=None):
+        wait.started(svc.name, self.phase, self.seconds)
+        try:
+            for _ in range(500):
+                if wait.cancelled():
+                    self.was_cancelled = True
+                    break
+                if self.finish.wait(0.01):
+                    break
+        finally:
+            wait.ended(svc.name)
+        return super().stop_service(svc)
+
+
+def start_stop_and_wait_for_countdown(qtbot, window, prefix):
+    stop_button = window.table.cellWidget(0, 3).findChild(object, "stop_button")
+    stop_button.click()
+    qtbot.waitUntil(
+        lambda: window.table.item(0, _STATUS_COL).text().startswith(prefix), timeout=5000
+    )
+
+
+def test_graceful_wait_counts_down_in_the_status_cell(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = WaitingController(seconds=30)
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    start_stop_and_wait_for_countdown(qtbot, window, "Stopping…")
+
+    assert window.table.item(0, _STATUS_COL).text() == "Stopping… 30s"
+    controller.finish.set()
+
+
+def test_the_kill_button_is_live_during_a_graceful_wait(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = WaitingController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    start_stop_and_wait_for_countdown(qtbot, window, "Stopping…")
+
+    assert kill_button(window, 0).isEnabled() is True
+    controller.finish.set()
+
+
+def test_pressing_kill_during_a_wait_cancels_it_and_starts_no_new_action(qtbot):
+    """The wait was going to force-kill anyway; pressing kill only brings it
+    forward, so there is nothing to confirm and no second worker to start."""
+    from ui.main_window import MainWindow
+
+    controller = WaitingController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    start_stop_and_wait_for_countdown(qtbot, window, "Stopping…")
+
+    kill_button(window, 0).click()
+
+    qtbot.waitUntil(lambda: controller.was_cancelled, timeout=5000)
+    assert controller.kill_calls == []
+
+
+def test_the_kill_button_is_dead_during_the_wait_after_a_kill(qtbot):
+    from controller import StopPhase
+    from ui.main_window import MainWindow
+
+    controller = WaitingController(phase=StopPhase.AFTER_KILL, seconds=10)
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    start_stop_and_wait_for_countdown(qtbot, window, "Killed, waiting…")
+
+    assert window.table.item(0, _STATUS_COL).text() == "Killed, waiting… 10s"
+    assert kill_button(window, 0).isEnabled() is False
+    controller.finish.set()
+
+
+def test_a_poll_landing_mid_countdown_does_not_clobber_it(qtbot):
+    """During the wait after a kill the SCM has not caught up and still answers
+    Running, which is the one thing the cell must not say."""
+    from controller import StopPhase
+    from ui.main_window import MainWindow
+
+    controller = WaitingController(phase=StopPhase.AFTER_KILL, seconds=10)
+    controller.poll_result = {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.STOPPED, None),
+    }
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    start_stop_and_wait_for_countdown(qtbot, window, "Killed, waiting…")
+
+    window.refresh_button.click()
+    qtbot.waitUntil(lambda: pid_text(window, 0) == "4210", timeout=2000)
+
+    assert window.table.item(0, _STATUS_COL).text().startswith("Killed, waiting…")
+    controller.finish.set()
+
+
+def test_the_status_cell_returns_to_the_polled_status_after_the_wait(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = WaitingController()
+    controller.poll_result = {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.STOPPED, None),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.STOPPED, None),
+    }
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    start_stop_and_wait_for_countdown(qtbot, window, "Stopping…")
+
+    controller.finish.set()
+
+    qtbot.waitUntil(
+        lambda: window.table.item(0, _STATUS_COL).text() == "Stopped", timeout=5000
+    )
+    assert kill_button(window, 0).isEnabled() is False

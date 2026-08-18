@@ -30,12 +30,12 @@ from config import (
     update_config_fields,
     update_service_display_name,
 )
-from controller import ActionResult, ServiceController
+from controller import ActionResult, ServiceController, StopPhase
 from logger import QtLogEmitter
 from service_manager import ServiceInfo, ServiceStatus
 from ui.add_service_dialog import AddServiceDialog
 from ui.icons import ICON_BUTTON_STYLE, line_icon
-from worker import ActionWorker, PollWorker
+from worker import ActionWorker, PollWorker, StopWaitBridge
 
 _STATUS_COLORS = {
     ServiceStatus.RUNNING: QColor("green"),
@@ -49,6 +49,14 @@ _STATUS_COLORS = {
 _NAME_COL, _PID_COL, _STATUS_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1, 2, 3, 4
 
 _BULK_LABELS = {"stop": "Stop All", "start": "Start All", "restart": "Restart All"}
+
+_WAIT_LABELS = {
+    StopPhase.GRACEFUL.value: "Stopping",
+    StopPhase.AFTER_KILL.value: "Killed, waiting",
+}
+
+_KILL_TOOLTIP = "Kill this service's process"
+_KILL_NOW_TOOLTIP = "Kill now, don't wait for the timeout"
 
 # How long to wait for each in-flight worker thread to finish on window close.
 _WORKER_SHUTDOWN_WAIT_MS = 3000
@@ -110,6 +118,11 @@ class MainWindow(QMainWindow):
         self._bulk_label = ""
         # Last PID seen per service name, so the kill button knows what to kill.
         self._pids: Dict[str, Optional[int]] = {}
+        # Service name to the bridge carrying its action's waits, and to the
+        # (phase, deadline) of any wait currently running on it.
+        self._stop_waits: Dict[str, StopWaitBridge] = {}
+        self._stop_deadlines: Dict[str, tuple] = {}
+        self._last_status: Dict[str, ServiceStatus] = {}
         self._last_refresh: Optional[float] = None
         self._workers: list = []  # keep strong refs so QThreads aren't GC'd mid-run
         self._logger = logging.getLogger("service_control")
@@ -294,7 +307,7 @@ class MainWindow(QMainWindow):
         pid_label.setObjectName("pid_label")
         pid_layout.addWidget(pid_label)
         pid_layout.addStretch()
-        kill_button = self._icon_button("kill_button", "kill", "Kill this service's process")
+        kill_button = self._icon_button("kill_button", "kill", _KILL_TOOLTIP)
         # Nothing to kill until a poll reports a PID.
         kill_button.setEnabled(False)
         kill_button.clicked.connect(lambda _, s=svc: self._on_kill_clicked(s))
@@ -458,6 +471,10 @@ class MainWindow(QMainWindow):
 
     def _on_tick(self) -> None:
         self._update_refresh_age()
+        for name in list(self._stop_deadlines):
+            row = self._row_of(name)
+            if row is not None:
+                self._render_status(row)
 
     def _update_refresh_age(self) -> None:
         if self._last_refresh is None:
@@ -465,6 +482,32 @@ class MainWindow(QMainWindow):
             return
         seconds = int(time.monotonic() - self._last_refresh)
         self.refresh_age_label.setText(f"refreshed {seconds}s ago")
+
+    def _render_status(self, row: int) -> None:
+        """Write the status cell from the last poll, or from a wait in progress.
+
+        A live wait replaces the polled status rather than decorating it: during
+        the wait that follows a kill the SCM has not caught up and still answers
+        Running, which is the one thing this cell must not say."""
+        if row >= len(self._services):
+            return
+        item = self.table.item(row, _STATUS_COL)
+        if item is None:
+            return
+        name = self._services[row].name
+
+        pending = self._stop_deadlines.get(name)
+        if pending is not None:
+            phase, deadline = pending
+            remaining = max(0, int(round(deadline - time.monotonic())))
+            item.setText(f"{_WAIT_LABELS[phase]}… {remaining}s")
+            item.setForeground(_STATUS_COLORS[ServiceStatus.STOP_PENDING])
+            return
+
+        status = self._last_status.get(name)
+        if status is not None:
+            item.setText(status.value)
+            item.setForeground(_STATUS_COLORS[status])
 
     def _on_poll_finished(self, results: Dict[str, ServiceInfo]) -> None:
         # Measures the age of the data on screen, so the automatic poll resets it
@@ -483,9 +526,8 @@ class MainWindow(QMainWindow):
             pid_label = self._pid_label(row)
             if pid_label is not None:
                 pid_label.setText(str(info.pid) if info.pid else "—")
-            status_item = self.table.item(row, _STATUS_COL)
-            status_item.setText(info.status.value)
-            status_item.setForeground(_STATUS_COLORS[info.status])
+            self._last_status[svc.name] = info.status
+            self._render_status(row)
 
             if svc.name not in self._busy_services:
                 self._set_row_buttons_enabled(row, info.status != ServiceStatus.NOT_INSTALLED)
@@ -502,7 +544,54 @@ class MainWindow(QMainWindow):
             has_pid = row < len(self._services) and self._pids.get(self._services[row].name) is not None
             kill_button.setEnabled(enabled and has_pid)
 
+    def _new_stop_wait(self, service_names: List[str]) -> StopWaitBridge:
+        """One bridge per action, registered against every service that action
+        may wait on, so the kill button can find it from the row."""
+        bridge = StopWaitBridge(self)
+        bridge.wait_started.connect(self._on_wait_started)
+        bridge.wait_ended.connect(self._on_wait_ended)
+        for name in service_names:
+            self._stop_waits[name] = bridge
+        return bridge
+
+    def _on_wait_started(self, service_name: str, phase: str, seconds: float) -> None:
+        self._stop_deadlines[service_name] = (phase, time.monotonic() + seconds)
+        row = self._row_of(service_name)
+        if row is None:
+            return
+        self._render_status(row)
+        button = self._kill_button(row)
+        if button is None:
+            return
+        # Only the graceful wait can be cut short: once the process is killed
+        # there is nothing left to skip ahead to.
+        interruptible = phase == StopPhase.GRACEFUL.value
+        button.setEnabled(interruptible)
+        button.setToolTip(_KILL_NOW_TOOLTIP if interruptible else _KILL_TOOLTIP)
+
+    def _on_wait_ended(self, service_name: str) -> None:
+        self._stop_deadlines.pop(service_name, None)
+        row = self._row_of(service_name)
+        if row is None:
+            return
+        self._render_status(row)
+        button = self._kill_button(row)
+        if button is not None:
+            # The row is still busy until its action finishes.
+            button.setEnabled(False)
+            button.setToolTip(_KILL_TOOLTIP)
+
     def _on_kill_clicked(self, svc: ServiceConfig) -> None:
+        pending = self._stop_deadlines.get(svc.name)
+        if pending is not None and pending[0] == StopPhase.GRACEFUL.value:
+            # A stop is already waiting this service out and will force-kill it
+            # when the timeout expires. This only brings that forward, so there
+            # is nothing to confirm and no second action to start.
+            bridge = self._stop_waits.get(svc.name)
+            if bridge is not None:
+                bridge.cancel()
+            return
+
         pid = self._pids.get(svc.name)
         if pid is None:
             return
@@ -520,10 +609,11 @@ class MainWindow(QMainWindow):
         self._start_row_action(svc, lambda: self._controller.kill_service_process(svc, pid))
 
     def _on_row_action_clicked(self, svc: ServiceConfig, action: str) -> None:
+        wait = self._new_stop_wait([svc.name])
         action_func = {
-            "stop": lambda: self._controller.stop_service(svc),
+            "stop": lambda: self._controller.stop_service(svc, wait),
             "start": lambda: self._controller.start_service(svc),
-            "restart": lambda: self._controller.restart_service(svc),
+            "restart": lambda: self._controller.restart_service(svc, wait),
         }[action]
         self._start_row_action(svc, action_func)
 
@@ -546,6 +636,7 @@ class MainWindow(QMainWindow):
 
     def _on_row_action_finished(self, svc: ServiceConfig, result: ActionResult) -> None:
         self._busy_services.discard(svc.name)
+        self._stop_waits.pop(svc.name, None)
         row = self._row_of(svc.name)
         if row is not None:
             self._set_row_buttons_enabled(row, True)
@@ -574,10 +665,11 @@ class MainWindow(QMainWindow):
 
         self._set_bulk_buttons_enabled(False)
 
+        wait = self._new_stop_wait([svc.name for svc in self._services])
         action_func = {
-            "stop": lambda: self._controller.stop_all(self._services),
+            "stop": lambda: self._controller.stop_all(self._services, wait),
             "start": lambda: self._controller.start_all(self._services),
-            "restart": lambda: self._controller.restart_all(self._services),
+            "restart": lambda: self._controller.restart_all(self._services, wait),
         }[action]
 
         worker = ActionWorker(action_func)
@@ -616,6 +708,7 @@ class MainWindow(QMainWindow):
                 f"{self._bulk_label}: {succeeded} succeeded, {len(results) - succeeded} failed"
             )
         self._busy_services.clear()
+        self._stop_waits.clear()
         self._set_bulk_buttons_enabled(True)
         self._start_poll()
 
