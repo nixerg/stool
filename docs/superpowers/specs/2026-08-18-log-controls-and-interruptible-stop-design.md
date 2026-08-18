@@ -154,11 +154,16 @@ would make ✕ instant instead of accurate to within a poll interval. Not done
 now: `sleep_func` is a constructor-injected seam the controller tests use, and
 the latency is imperceptible against a 30-second wait.
 
-**`started()` clears the event** — for `GRACEFUL` phases. One bridge is shared
-across a whole Stop All, and `stop_all` is sequential. Without the reset,
+**`started()` clears the event**, on every phase. One bridge is shared across a
+whole Stop All, and `stop_all` is sequential. Without the reset,
 cancelling the wait on the second service would leave the flag set and every
 service after it would skip its graceful wait and go straight to a force-kill:
 six force-kills from one ✕ press.
+
+Clearing is unconditional rather than restricted to `GRACEFUL`, because the
+phase check would earn nothing: `cancelled()` is never consulted during an
+`AFTER_KILL` wait, so clearing there cannot lose a cancellation anyone would
+have read, and the following service's graceful wait clears the flag regardless.
 
 The alternative — having `started()` assign a *fresh* `Event`, so a new wait
 cannot see the old one's cancellation because it is a different object — was
