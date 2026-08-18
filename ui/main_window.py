@@ -47,6 +47,8 @@ _STATUS_COLORS = {
 
 _NAME_COL, _PID_COL, _STATUS_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1, 2, 3, 4
 
+_BULK_LABELS = {"stop": "Stop All", "start": "Start All", "restart": "Restart All"}
+
 # How long to wait for each in-flight worker thread to finish on window close.
 _WORKER_SHUTDOWN_WAIT_MS = 3000
 
@@ -99,6 +101,7 @@ class MainWindow(QMainWindow):
         self._controller = controller
         self._services = app_config.services
         self._busy_services: set = set()
+        self._bulk_label = ""
         # Last PID seen per service name, so the kill button knows what to kill.
         self._pids: Dict[str, Optional[int]] = {}
         self._workers: list = []  # keep strong refs so QThreads aren't GC'd mid-run
@@ -526,6 +529,11 @@ class MainWindow(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
+        # The log is a running stream from several services at once; marking both
+        # ends of a bulk run is what makes its lines findable as a block.
+        self._bulk_label = _BULK_LABELS[action]
+        self._logger.info(f"--- {self._bulk_label}: {len(self._services)} services ---")
+
         for row in range(len(self._services)):
             self._busy_services.add(self._services[row].name)
             self._set_row_buttons_enabled(row, False)
@@ -564,7 +572,15 @@ class MainWindow(QMainWindow):
         for button in remove_widget.findChildren(QPushButton):
             button.setEnabled(enabled)
 
-    def _on_bulk_action_finished(self, results: List[ActionResult]) -> None:
+    def _on_bulk_action_finished(self, results) -> None:
+        if isinstance(results, Exception):
+            # ActionWorker fails closed and delivers the exception as the payload.
+            self._logger.error(f"{self._bulk_label}: failed: {results}")
+        else:
+            succeeded = sum(1 for result in results if result.success)
+            self._logger.info(
+                f"{self._bulk_label}: {succeeded} succeeded, {len(results) - succeeded} failed"
+            )
         self._busy_services.clear()
         self._set_bulk_buttons_enabled(True)
         self._start_poll()

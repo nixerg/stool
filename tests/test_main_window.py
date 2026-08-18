@@ -919,6 +919,75 @@ def test_bulk_buttons_keep_their_text_labels(qtbot):
     assert window.restart_all_button.text() == "Restart All"
 
 
+def test_bulk_action_brackets_its_log_lines(qtbot, monkeypatch, caplog):
+    """The point is being able to see which lines belong to the last command, so
+    both ends are marked."""
+    import logging
+
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    with caplog.at_level(logging.INFO, logger="service_control"):
+        window.stop_all_button.click()
+        qtbot.waitUntil(lambda: window.stop_all_button.isEnabled(), timeout=5000)
+
+    messages = [record.message for record in caplog.records]
+    assert "--- Stop All: 2 services ---" in messages
+    assert "Stop All: 2 succeeded, 0 failed" in messages
+
+
+def test_bulk_summary_counts_failures(qtbot, monkeypatch, caplog):
+    import logging
+
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+
+    class HalfFailingController(StubController):
+        def stop_all(self, services, wait=None):
+            return [
+                ActionResult(svc.name, "stop", index == 0, "stopped" if index == 0 else "boom")
+                for index, svc in enumerate(services)
+            ]
+
+    window = MainWindow(make_app_config(), HalfFailingController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    with caplog.at_level(logging.INFO, logger="service_control"):
+        window.stop_all_button.click()
+        qtbot.waitUntil(lambda: window.stop_all_button.isEnabled(), timeout=5000)
+
+    assert "Stop All: 1 succeeded, 1 failed" in [r.message for r in caplog.records]
+
+
+def test_bulk_summary_reports_an_action_that_raised(qtbot, monkeypatch, caplog):
+    """ActionWorker delivers an exception as the payload rather than a result list."""
+    import logging
+
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+
+    class ExplodingController(StubController):
+        def stop_all(self, services, wait=None):
+            raise RuntimeError("rpc server unavailable")
+
+    window = MainWindow(make_app_config(), ExplodingController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    with caplog.at_level(logging.INFO, logger="service_control"):
+        window.stop_all_button.click()
+        qtbot.waitUntil(lambda: window.stop_all_button.isEnabled(), timeout=5000)
+
+    assert any(
+        r.message == "Stop All: failed: rpc server unavailable" for r in caplog.records
+    )
+
+
 def test_table_cells_cannot_be_selected(qtbot):
     """Selection stays off even though the name column is now editable — nothing
     in this table is worth selecting, and renaming does not need it."""
