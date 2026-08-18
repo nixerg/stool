@@ -66,6 +66,11 @@ def _tinted(path: str, rgba: int, size: int, ratio: float) -> QPixmap:
         Qt.AspectRatioMode.KeepAspectRatio,
         Qt.TransformationMode.SmoothTransformation,
     )
+    # The painter below works in logical units. Without this the source counts
+    # as `pixels` logical units wide instead of `size`, and the glyph is drawn
+    # `ratio` times too large and cropped to the target -- invisible at ratio 1,
+    # so only a scaled display shows it.
+    scaled.setDevicePixelRatio(ratio)
 
     tinted = QPixmap(scaled.size())
     tinted.setDevicePixelRatio(ratio)
@@ -74,6 +79,9 @@ def _tinted(path: str, rgba: int, size: int, ratio: float) -> QPixmap:
     painter.drawPixmap(0, 0, scaled)
     # Keeps the glyph's shape and replaces its colour.
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+    # rect() is in device pixels while the painter is in logical ones, so this
+    # over-covers at ratio > 1. Deliberate: SourceIn masks the fill to the glyph,
+    # and over-covering cannot clip it the way an under-sized rect would.
     painter.fillRect(tinted.rect(), QColor.fromRgba(rgba))
     painter.end()
     return tinted
