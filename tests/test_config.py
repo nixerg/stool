@@ -230,6 +230,39 @@ def test_load_config_rejects_bad_per_service_kill_timeout(tmp_path, bad_value):
         load_config(path)
 
 
+@pytest.mark.parametrize("bad_entry", [1, None, ["name"], "Spooler"])
+def test_load_config_rejects_a_service_entry_that_is_not_an_object(tmp_path, bad_entry):
+    """Without this these die as TypeError, which main.py does not catch -- so a
+    typo in the config takes the app down instead of naming the offending entry."""
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "poll_interval_seconds": 2,
+        "log_file": "service_control.log",
+        "services": [bad_entry],
+    })
+
+    with pytest.raises(ConfigError, match="index 0 must be an object"):
+        load_config(path)
+
+
+def test_load_config_reports_an_unreadable_encoding_as_a_config_error(tmp_path):
+    """Notepad's "Unicode" is UTF-16. Every caller catches ConfigError and nothing
+    else, so a UnicodeDecodeError escapes the dialog meant to explain this."""
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({
+            "kill_timeout_seconds": 30,
+            "poll_interval_seconds": 2,
+            "log_file": "service_control.log",
+            "services": [],
+        }),
+        encoding="utf-16",
+    )
+
+    with pytest.raises(ConfigError, match="Could not read config file"):
+        load_config(str(path))
+
+
 def test_load_config_rejects_duplicate_service_names(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,

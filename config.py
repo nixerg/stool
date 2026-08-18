@@ -98,11 +98,16 @@ def load_config(path: str) -> AppConfig:
     if not os.path.isfile(path):
         raise ConfigError(f"Config file not found: {path}")
 
-    with open(path, "r", encoding="utf-8") as f:
-        try:
+    # Every caller catches ConfigError and nothing else, so an unreadable or
+    # wrongly-encoded file has to arrive as one too -- a config saved from Notepad
+    # as UTF-16 otherwise takes down the startup dialog that would have named it.
+    try:
+        with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
-        except json.JSONDecodeError as exc:
-            raise ConfigError(f"Config file contains invalid JSON: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"Config file contains invalid JSON: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"Could not read config file {path}: {exc}") from exc
 
     for field in _REQUIRED_TOP_LEVEL_FIELDS:
         if field not in raw:
@@ -126,6 +131,8 @@ def load_config(path: str) -> AppConfig:
     services = []
     seen_names = set()
     for i, entry in enumerate(raw["services"]):
+        if not isinstance(entry, dict):
+            raise ConfigError(f"Service at index {i} must be an object, got: {entry!r}")
         if "name" not in entry:
             raise ConfigError(f"Service at index {i} is missing required field: name")
         name = entry["name"]
@@ -177,7 +184,10 @@ def _write_json_atomically(path: str, data: dict) -> None:
     an interrupted or failing write leaves the existing config untouched rather
     than truncated."""
     directory = os.path.dirname(os.path.abspath(path))
-    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".config-", suffix=".tmp")
+    try:
+        fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".config-", suffix=".tmp")
+    except OSError as exc:
+        raise ConfigError(f"Could not write config file {path}: {exc}") from exc
     try:
         # newline="\n" keeps the file's line endings stable: the app rewrites the
         # config on every close to save the splitter position, and letting Windows
@@ -186,11 +196,18 @@ def _write_json_atomically(path: str, data: dict) -> None:
             json.dump(data, f, indent=2, ensure_ascii=False)
             f.write("\n")
         os.replace(tmp_path, path)
-    except OSError as exc:
+    except (OSError, TypeError, ValueError) as exc:
+        # TypeError/ValueError cover a value json.dump cannot serialise, which
+        # would otherwise escape the ConfigError contract the callers rely on.
         raise ConfigError(f"Could not write config file {path}: {exc}") from exc
     finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            # Cleanup of a temp file must not mask the real error, or replace a
+            # successful write with a failure.
+            pass
 
 
 def _read_raw_config(path: str) -> dict:
@@ -201,11 +218,13 @@ def _read_raw_config(path: str) -> dict:
     if not os.path.isfile(path):
         raise ConfigError(f"Config file not found: {path}")
 
-    with open(path, "r", encoding="utf-8") as f:
-        try:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-        except json.JSONDecodeError as exc:
-            raise ConfigError(f"Config file contains invalid JSON: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"Config file contains invalid JSON: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"Could not read config file {path}: {exc}") from exc
 
 
 def append_services_to_config(path: str, services: List[ServiceConfig]) -> List[ServiceConfig]:
