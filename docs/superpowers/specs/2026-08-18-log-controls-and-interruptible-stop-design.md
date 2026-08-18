@@ -68,11 +68,18 @@ Two approaches were rejected:
 ### The protocol — `controller.py`
 
 ```python
-class StopWait:
-    """What stop_service reports, and asks about, while it waits out the
-    graceful stop timeout. This default does nothing: only the UI needs it."""
+class StopPhase(str, Enum):
+    # Waiting for the service to stop of its own accord. Can be cut short.
+    GRACEFUL = "graceful"
+    # Process killed; waiting for the SCM to notice and report STOPPED.
+    AFTER_KILL = "after_kill"
 
-    def started(self, service_name: str, seconds: float) -> None: pass
+
+class StopWait:
+    """What stop_service reports, and asks about, while it waits during a stop.
+    This default does nothing: only the UI needs it."""
+
+    def started(self, service_name: str, phase: StopPhase, seconds: float) -> None: pass
     def ended(self, service_name: str) -> None: pass
     def cancelled(self) -> bool: return False
 
@@ -86,26 +93,35 @@ branches.
 
 Changes inside `stop_service`:
 
-- `wait.started(svc.name, timeout)` immediately before the graceful loop, in a
-  `try` whose `finally` calls `wait.ended(svc.name)`. The `finally` matters: an
-  erroring backend breaks out of the loop early, and a countdown left running
-  on a row whose action has finished is worse than no countdown.
+- `wait.started(svc.name, StopPhase.GRACEFUL, timeout)` immediately before the
+  graceful loop, in a `try` whose `finally` calls `wait.ended(svc.name)`. The
+  `finally` matters: an erroring backend breaks out of the loop early, and a
+  countdown left running on a row whose action has finished is worse than no
+  countdown.
 - `if wait.cancelled(): break` after each `self._sleep(...)`, so a cancel lands
   within one poll interval (~0.5s) and falls through into the kill step that
   was already coming.
+- The same `started`/`finally: ended` pair around the post-kill wait, with
+  `StopPhase.AFTER_KILL`.
 
 `restart_service`, `stop_all`, and `restart_all` thread the parameter through
 to `stop_service`.
 
-**Only the graceful wait is interruptible.** The post-kill wait — where the
-controller waits for the SCM to notice the process is gone — is left alone.
-There is nothing to skip ahead to there; the kill has already happened.
+**Both waits report; only the graceful one is interruptible.** `cancelled()` is
+checked in the graceful loop alone — once the process has been killed there is
+nothing left to skip ahead to. The post-kill wait still has to report itself,
+because the SCM has not caught up yet and is still answering RUNNING: without a
+phase to render, the status cell would read "Running" for several seconds
+immediately after the user force-killed the process.
+
+The `start_service` wait needs no reporting. The SCM answers START_PENDING
+truthfully throughout it, so the background poll already shows "Starting".
 
 ### The bridge — `worker.py`
 
 ```python
 class StopWaitBridge(QObject):
-    wait_started = Signal(str, float)
+    wait_started = Signal(str, str, float)   # service name, phase value, seconds
     wait_ended = Signal(str)
 ```
 
@@ -118,12 +134,39 @@ controller calls `started`/`ended` from the worker thread; Qt's AutoConnection
 compares the emitting thread against the receiver's and queues the signal to
 the UI thread, so the window's slots may touch widgets safely.
 
+#### The cancel flag
+
 `cancelled()` reads a `threading.Event`; `cancel()` sets it from the UI thread.
 
-**`started()` clears the event.** One bridge is shared across a whole Stop All,
-and `stop_all` is sequential. Without the reset, cancelling the wait on the
-second service would leave the flag set and silently cancel the graceful wait
-of every service after it.
+**Why a flag rather than a signal in the other direction.** A signal from the
+UI thread into a worker is delivered as a queued connection, dispatched by that
+thread's `QThread.exec()` event loop. `ActionWorker.run()` never starts one — it
+calls the action directly and is sitting inside a blocking `while` loop in
+`stop_service`. A queued slot would not be dispatched until the wait finished on
+its own, which is exactly what we are trying to interrupt. Against a thread that
+blocks rather than pumps events, a shared flag it polls is the only thing that
+works. Hence the asymmetry: worker to UI uses signals, UI to worker uses a flag.
+
+**Why `Event` rather than a bool.** A bool would work under the GIL. `Event` is
+internally synchronised, self-documenting as a cross-thread flag, and leaves
+room to later swap `self._sleep(interval)` for `event.wait(interval)`, which
+would make ✕ instant instead of accurate to within a poll interval. Not done
+now: `sleep_func` is a constructor-injected seam the controller tests use, and
+the latency is imperceptible against a 30-second wait.
+
+**`started()` clears the event** — for `GRACEFUL` phases. One bridge is shared
+across a whole Stop All, and `stop_all` is sequential. Without the reset,
+cancelling the wait on the second service would leave the flag set and every
+service after it would skip its graceful wait and go straight to a force-kill:
+six force-kills from one ✕ press.
+
+The alternative — having `started()` assign a *fresh* `Event`, so a new wait
+cannot see the old one's cancellation because it is a different object — was
+rejected. Rebinding the attribute from the worker thread while the UI thread
+reads it in `cancel()` is a real race (cancel takes the outgoing Event and sets
+it just as started rebinds) and needs a lock to close. One long-lived `Event`
+that is cleared has no rebinding at all. The cost is that the clear is a line
+someone could delete, so it gets a comment and a dedicated test.
 
 ### The UI — `ui/main_window.py`
 
@@ -136,16 +179,25 @@ New state:
 
 **Rendering.** The 2s poll and the 1s countdown tick both want to write the
 status cell, and neither can be allowed to clobber the other. A single
-`_render_status(row)` reads `_last_status` plus any live deadline in
+`_render_status(row)` reads `_last_status` plus any live wait in
 `_stop_deadlines` and writes the cell; both callers go through it.
 `_on_poll_finished` records the status and calls it; the tick just calls it.
-Text during a wait is `f"{status.value}… {remaining}s"`, giving
-`Stopping… 12s`.
 
-**The ✕ button.** On `wait_started`, only that row's ✕ is re-enabled (the rest
-of the row stays disabled, as it is for any in-flight action) and its tooltip
-becomes "Kill now, don't wait for the timeout". On `wait_ended` the row returns
-to its normal busy state.
+A live wait replaces the polled status rather than decorating it, because in the
+`AFTER_KILL` phase the polled status is wrong:
+
+| phase | status cell | ✕ |
+|---|---|---|
+| `GRACEFUL` | `Stopping… 12s` | live — cuts the wait short |
+| `AFTER_KILL` | `Killed, waiting… 12s` | dead — nothing left to skip |
+
+**The ✕ button.** On `wait_started` with `GRACEFUL`, only that row's ✕ is
+re-enabled (the rest of the row stays disabled, as it is for any in-flight
+action) and its tooltip becomes "Kill now, don't wait for the timeout". On
+`AFTER_KILL` or `wait_ended` the row returns to its normal busy state, ✕
+included. Interruptibility is derived from the phase on both sides — the
+controller checks `cancelled()` only in the graceful loop, the UI enables ✕ only
+for `GRACEFUL` — so there is no separate flag that could drift out of step.
 
 `_on_kill_clicked` gains a branch at the top: if the service has an entry in
 `_stop_waits`, call `cancel()` and return. **No confirmation dialog and no
@@ -154,6 +206,10 @@ happens, not *whether* — the wait was going to force-kill regardless, and the
 user is watching a countdown that says so. The existing confirm-then-kill path
 is untouched for the normal case, where ✕ does escalate to something that would
 not otherwise happen.
+
+If ✕ is pressed just as a wait ends naturally, `cancel()` sets a flag nobody
+reads again, which is harmless; the `_stop_waits` entry is already gone, so a
+click landing microseconds later takes the normal confirm-then-kill path.
 
 **Where the bridge comes from.** `_start_row_action` and `_on_bulk_clicked`
 each construct a bridge, connect its two signals, and close over it in the
@@ -247,11 +303,13 @@ it, not by a test.
 
 `tests/test_controller.py`:
 
-- `started` and `ended` are called, with the service name and the effective
-  timeout.
+- `started` and `ended` are called around the graceful wait, with the service
+  name, `GRACEFUL`, and the effective timeout.
+- `started` is called with `AFTER_KILL` around the post-kill wait.
 - `ended` is called even when the backend starts erroring mid-wait.
 - `cancelled()` returning true breaks the graceful wait and proceeds to the
   kill.
+- `cancelled()` is not consulted during the post-kill wait.
 - During a bulk stop, cancelling one service's wait does not cancel the next
   service's.
 
@@ -261,10 +319,13 @@ it, not by a test.
 - A bulk action logs a header line and a summary line.
 - The refresh-age label reads `not refreshed yet` before the first poll, and
   resets when one lands.
-- A live deadline renders as `Stopping… Ns` in the status cell, and a poll
-  landing mid-countdown does not clobber it.
-- ✕ during a countdown calls `cancel()` and starts no new worker; ✕ outside one
-  still takes the confirm-then-kill path.
+- A live `GRACEFUL` wait renders as `Stopping… Ns` in the status cell, and a
+  poll landing mid-countdown does not clobber it.
+- An `AFTER_KILL` wait renders as `Killed, waiting… Ns` even though the poll is
+  still reporting RUNNING.
+- ✕ during a `GRACEFUL` countdown calls `cancel()` and starts no new worker; it
+  is disabled during `AFTER_KILL`; outside a wait it still takes the
+  confirm-then-kill path.
 
 `tests/test_icons.py` is deleted, and no test replaces it.
 
