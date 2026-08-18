@@ -4,10 +4,13 @@ A desktop app to monitor and control a set of Windows services: view live
 status/PID in a table, start/stop/restart individually or all at once, with
 automatic force-kill by PID if a service won't stop gracefully.
 
-Each row carries thin-line icon buttons — stop, start, restart, a kill button
+Each row carries icon buttons — stop, start, restart, a kill button
 next to the PID, and a trash button that removes the service from the list. Drag
 the divider between the table and the log to resize either one; the window
 remembers both its own size and where you left the divider.
+
+Under the table, a readout shows how old the status and PID readings are. Under
+the log, **Clear** empties the view — the log file itself is never touched.
 
 ## Requirements
 
@@ -64,6 +67,24 @@ Added services are appended to the `services` array in the config file the app
 was started with, so they're still there next run. If that file can't be written
 the app says so and keeps the services for the current session only.
 
+## Stopping a service
+
+**Stop** asks the service to stop and then waits up to `kill_timeout_seconds`
+for it to do so, force-killing the process if it does not. The row counts the
+wait down in its Status column, and the ✕ next to the PID is live while it does:
+press it to stop waiting and kill the process now. That only brings the
+force-kill forward — the wait was going to end in one anyway — so it asks for no
+confirmation.
+
+Once the process has been killed, the row shows `Killed, waiting…` while the
+Service Control Manager catches up. The SCM still reports the service as running
+during that window, which is why the row says otherwise. There is nothing left
+to skip at that point, so ✕ is disabled until the stop finishes.
+
+Each of **Stop All**, **Start All** and **Restart All** brackets its log lines
+with a header and a summary, so you can see which lines belong to the last
+command.
+
 ## Renaming services in the list
 
 Double-click a name in the table to edit it in place. This changes only the label
@@ -111,7 +132,9 @@ generous `kill_timeout_seconds` (per-service overrides exist for exactly this)
 rather than relying on the force-kill path.
 
 The kill button beside the PID skips the graceful stop entirely and ends the
-process at once, after a confirmation. It is enabled only while a PID is known,
+process at once, after a confirmation. (During a stop's countdown it instead
+cuts the wait short, without confirming — see [Stopping a
+service](#stopping-a-service).) It is enabled only while a PID is known,
 and it honours the same `svchost.exe` refusal — confirming a kill does not
 override that guard, since the services that would be taken down are not the one
 being killed. Expect the service to lose whatever it was in the middle of.
