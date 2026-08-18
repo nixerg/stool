@@ -102,7 +102,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     log_emitter = setup_logging(log_path)
     logger = logging.getLogger("service_control")
     backend = WindowsServiceBackend()
-    controller = ServiceController(backend, app_config.kill_timeout_seconds, logger)
+    controller = ServiceController(
+        backend,
+        app_config.kill_timeout_seconds,
+        logger,
+        start_timeout=app_config.start_timeout_seconds,
+    )
 
     window = MainWindow(app_config, controller, log_emitter, args.config)
     window.show()

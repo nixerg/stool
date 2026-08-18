@@ -59,8 +59,15 @@ def _res_dir() -> str:
 def _tinted(path: str, rgba: int, size: int, ratio: float) -> QPixmap:
     """Cached because every row asks for the same handful of glyphs, and each one
     costs a file read and a rescale."""
+    source = QPixmap(path)
+    if source.isNull():
+        # Qt returns a null pixmap rather than raising, and a null one paints
+        # nothing at all -- so without this a mispackaged build shows blank
+        # buttons and says nothing about why.
+        raise FileNotFoundError(f"Icon asset is missing or unreadable: {path}")
+
     pixels = max(1, int(size * ratio))
-    scaled = QPixmap(path).scaled(
+    scaled = source.scaled(
         pixels,
         pixels,
         Qt.AspectRatioMode.KeepAspectRatio,

@@ -61,7 +61,7 @@ class ServiceController:
         self._sleep = sleep_func
         self._time = time_func
         self._wait_poll_interval = wait_poll_interval
-        self._start_timeout = start_timeout
+        self._default_start_timeout = start_timeout
         self._not_installed_logged = set()
 
     def poll_all(self, services: List[ServiceConfig]) -> Dict[str, ServiceInfo]:
@@ -105,20 +105,27 @@ class ServiceController:
         # is what the SCM answers for a service whose process was killed moments ago
         # and not yet reaped. Neither says the service came up, so confirm it did
         # rather than reporting a start nobody performed.
-        running = self._wait_for_status(svc, ServiceStatus.RUNNING, self._time() + self._start_timeout)
+        timeout = self._start_timeout_for(svc)
+        running = self._wait_for_status(svc, ServiceStatus.RUNNING, self._time() + timeout)
         if running is False:
             self._logger.error(
                 f"{svc.display_name}: start requested but the service was not running "
-                f"after {self._start_timeout}s"
+                f"after {timeout}s"
             )
-            return ActionResult(
-                svc.name, "start", False, f"not running after {self._start_timeout}s"
-            )
+            return ActionResult(svc.name, "start", False, f"not running after {timeout}s")
         if running is None:
             self._logger.warning(f"{svc.display_name}: could not confirm the service is running")
 
         self._logger.info(f"{svc.display_name}: started")
         return ActionResult(svc.name, "start", True, "started")
+
+    def _start_timeout_for(self, svc: ServiceConfig) -> float:
+        """A service's own start timeout if it declares one, else the global default.
+        Some services are simply slow to come up, and calling those a failure turns a
+        bulk start's summary into a false report."""
+        if svc.start_timeout_seconds is not None:
+            return svc.start_timeout_seconds
+        return self._default_start_timeout
 
     def stop_service(self, svc: ServiceConfig, wait: StopWait = _NO_WAIT) -> ActionResult:
         self._logger.info(f"{svc.display_name}: stop requested")

@@ -159,6 +159,64 @@ def test_load_config_accepts_float_timeouts(tmp_path):
     assert result.services[0].kill_timeout_seconds == 1.5
 
 
+def test_load_config_defaults_the_start_timeout_when_it_is_absent(tmp_path):
+    """The field arrived after configs were already in the wild, so a config
+    written without it must still load."""
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "poll_interval_seconds": 2,
+        "log_file": "service_control.log",
+        "services": [{"name": "Spooler"}],
+    })
+
+    result = load_config(path)
+
+    assert result.start_timeout_seconds == 30
+    assert result.services[0].start_timeout_seconds is None
+
+
+def test_load_config_reads_the_start_timeout_and_its_per_service_override(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "poll_interval_seconds": 2,
+        "start_timeout_seconds": 60,
+        "log_file": "service_control.log",
+        "services": [{"name": "Spooler", "start_timeout_seconds": 120}],
+    })
+
+    result = load_config(path)
+
+    assert result.start_timeout_seconds == 60
+    assert result.services[0].start_timeout_seconds == 120
+
+
+@pytest.mark.parametrize("bad_value", ["10", 0, -3])
+def test_load_config_rejects_bad_start_timeout(tmp_path, bad_value):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "poll_interval_seconds": 2,
+        "start_timeout_seconds": bad_value,
+        "log_file": "service_control.log",
+        "services": [{"name": "Spooler"}],
+    })
+
+    with pytest.raises(ConfigError, match="start_timeout_seconds"):
+        load_config(path)
+
+
+@pytest.mark.parametrize("bad_value", ["10", 0, -3])
+def test_load_config_rejects_bad_per_service_start_timeout(tmp_path, bad_value):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "poll_interval_seconds": 2,
+        "log_file": "service_control.log",
+        "services": [{"name": "Spooler", "start_timeout_seconds": bad_value}],
+    })
+
+    with pytest.raises(ConfigError, match="start_timeout_seconds"):
+        load_config(path)
+
+
 @pytest.mark.parametrize("bad_value", ["10", 0, -3])
 def test_load_config_rejects_bad_per_service_kill_timeout(tmp_path, bad_value):
     path = write_config(tmp_path, {

@@ -14,6 +14,7 @@ class ServiceConfig:
     name: str
     display_name: str
     kill_timeout_seconds: Optional[float] = None
+    start_timeout_seconds: Optional[float] = None
 
 
 @dataclass
@@ -22,6 +23,9 @@ class AppConfig:
     poll_interval_seconds: float
     log_file: str
     services: List[ServiceConfig]
+    # How long a start may take to show as running before it counts as failed.
+    # Optional rather than required so configs written before it existed still load.
+    start_timeout_seconds: float = 30
     window_width: int = 1100
     window_height: int = 750
     # How often the Add Service dialog re-enumerates installed services. 0 = off.
@@ -107,6 +111,9 @@ def load_config(path: str) -> AppConfig:
     _validate_positive_number(raw["kill_timeout_seconds"], "kill_timeout_seconds")
     _validate_positive_number(raw["poll_interval_seconds"], "poll_interval_seconds")
 
+    start_timeout = raw.get("start_timeout_seconds", AppConfig.start_timeout_seconds)
+    _validate_positive_number(start_timeout, "start_timeout_seconds")
+
     # 0 disables the dialog's auto-refresh, so this one may be zero.
     refresh_seconds = raw.get("service_list_refresh_seconds", AppConfig.service_list_refresh_seconds)
     _validate_non_negative_number(refresh_seconds, "service_list_refresh_seconds")
@@ -130,15 +137,23 @@ def load_config(path: str) -> AppConfig:
         if kill_timeout is not None:
             _validate_positive_number(kill_timeout, f"kill_timeout_seconds for service '{name}'")
 
+        service_start_timeout = entry.get("start_timeout_seconds")
+        if service_start_timeout is not None:
+            _validate_positive_number(
+                service_start_timeout, f"start_timeout_seconds for service '{name}'"
+            )
+
         services.append(ServiceConfig(
             name=name,
             display_name=entry.get("display_name", name),
             kill_timeout_seconds=kill_timeout,
+            start_timeout_seconds=service_start_timeout,
         ))
 
     return AppConfig(
         kill_timeout_seconds=raw["kill_timeout_seconds"],
         poll_interval_seconds=raw["poll_interval_seconds"],
+        start_timeout_seconds=start_timeout,
         log_file=raw["log_file"],
         services=services,
         window_width=_window_dimension(raw, "window_width", AppConfig.window_width),
@@ -152,6 +167,8 @@ def _service_to_entry(svc: ServiceConfig) -> dict:
     entry = {"name": svc.name, "display_name": svc.display_name}
     if svc.kill_timeout_seconds is not None:
         entry["kill_timeout_seconds"] = svc.kill_timeout_seconds
+    if svc.start_timeout_seconds is not None:
+        entry["start_timeout_seconds"] = svc.start_timeout_seconds
     return entry
 
 

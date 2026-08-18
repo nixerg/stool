@@ -68,3 +68,17 @@ def test_an_unknown_glyph_name_is_rejected():
 
     with pytest.raises(KeyError):
         line_icon("no-such-glyph", QColor("#204080"))
+
+
+def test_a_missing_asset_says_so_instead_of_rendering_nothing(monkeypatch, tmp_path):
+    """Qt hands back a null pixmap rather than raising, which paints as a blank
+    button -- the exact way a mispackaged build fails, and it must not be silent."""
+    import ui.icons
+
+    monkeypatch.setattr(ui.icons, "_res_dir", lambda: str(tmp_path))
+    ui.icons._tinted.cache_clear()
+
+    with pytest.raises(FileNotFoundError, match="stop.png"):
+        ui.icons.line_icon("stop", QColor("#204080"))
+
+    ui.icons._tinted.cache_clear()

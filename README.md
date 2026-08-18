@@ -30,6 +30,11 @@ Edit `config.json` to list the services you want to control. See the
 is optional. `kill_timeout_seconds` and `poll_interval_seconds` are in
 seconds; `kill_timeout_seconds` can be overridden per-service.
 
+`start_timeout_seconds` is how long a start may take to show as running before
+the app calls it failed. Optional, defaults to 30, and overridable per-service —
+a service that is simply slow to come up would otherwise be reported as a failed
+start, and would count against the summary line a **Start All** writes to the log.
+
 `window_width` and `window_height` set the window size at startup (pixels,
 integers, minimum 400 each). Both are optional and default to 1100x750. The app
 writes them back when you close the window, so it reopens the size you left it —

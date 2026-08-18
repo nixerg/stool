@@ -184,6 +184,23 @@ def test_start_service_fails_when_service_never_reaches_running(caplog):
     assert not [r for r in caplog.records if r.message.endswith(": started")]
 
 
+def test_a_service_can_override_the_start_timeout():
+    """Some services are simply slow to come up. Calling those a failure turns a
+    bulk start's summary into a false report."""
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.STOPPED, None)]
+    clock = FakeClock(step=5.0)
+    controller = make_controller(backend, clock=clock, start_timeout=10)
+    slow = ServiceConfig(name="Spooler", display_name="Print Spooler", start_timeout_seconds=60)
+
+    result = controller.start_service(slow)
+
+    # The controller was built with a 10s default, so naming 60 proves the
+    # per-service override is what the wait actually ran on.
+    assert result.success is False
+    assert "60s" in result.message
+
+
 def test_start_service_reports_success_when_status_is_unreadable():
     """Killed-but-unverifiable is reported as success elsewhere for the same reason:
     an unreadable status is not evidence that the start failed."""
