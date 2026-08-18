@@ -59,3 +59,12 @@ def test_a_scaled_glyph_keeps_the_shape_it_has_at_ratio_one(ratio):
     scaled_top, scaled_bottom = _inked_band(scaled)
     assert scaled_top == pytest.approx(plain_top, abs=0.04)
     assert scaled_bottom == pytest.approx(plain_bottom, abs=0.04)
+
+
+def test_an_unknown_glyph_name_is_rejected():
+    """The name comes from our own call sites, so a typo should fail loudly rather
+    than render a blank button."""
+    from ui.icons import line_icon
+
+    with pytest.raises(KeyError):
+        line_icon("no-such-glyph", QColor("#204080"))

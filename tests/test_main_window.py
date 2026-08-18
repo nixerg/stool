@@ -1,5 +1,7 @@
 import os
+import re
 import threading
+import time
 
 import pytest
 
@@ -1685,13 +1687,17 @@ def test_refresh_age_resets_when_a_poll_lands(qtbot):
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
+    # The constructor already polls, so age the label first -- otherwise it may
+    # read "0s ago" before the click and the assertion proves nothing.
+    window._last_refresh = time.monotonic() - 5
+    window._update_refresh_age()
+    assert window.refresh_age_label.text() == "refreshed 5s ago"
+
     window.refresh_button.click()
     qtbot.waitUntil(lambda: window.refresh_age_label.text() == "refreshed 0s ago", timeout=2000)
 
 
 def test_refresh_age_counts_up_from_the_last_poll(qtbot):
-    import time
-
     from ui.main_window import MainWindow
 
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
@@ -1750,7 +1756,8 @@ def test_graceful_wait_counts_down_in_the_status_cell(qtbot):
 
     start_stop_and_wait_for_countdown(qtbot, window, "Stopping…")
 
-    assert window.table.item(0, _STATUS_COL).text() == "Stopping… 30s"
+    # Rounded from the remaining time, so a slow machine can legitimately show 29s.
+    assert re.fullmatch(r"Stopping… (30|29)s", window.table.item(0, _STATUS_COL).text())
     controller.finish.set()
 
 
@@ -1817,6 +1824,27 @@ def test_a_poll_landing_mid_countdown_does_not_clobber_it(qtbot):
     qtbot.waitUntil(lambda: pid_text(window, 0) == "4210", timeout=2000)
 
     assert window.table.item(0, _STATUS_COL).text().startswith("Killed, waiting…")
+    controller.finish.set()
+
+
+def test_a_poll_landing_during_a_graceful_wait_does_not_clobber_it(qtbot):
+    """The AFTER_KILL case above is the more wrong one, but this is the wait that
+    runs on every single stop."""
+    from ui.main_window import MainWindow
+
+    controller = WaitingController(seconds=30)
+    controller.poll_result = {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.STOPPED, None),
+    }
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    start_stop_and_wait_for_countdown(qtbot, window, "Stopping…")
+
+    window.refresh_button.click()
+    qtbot.waitUntil(lambda: pid_text(window, 0) == "4210", timeout=2000)
+
+    assert window.table.item(0, _STATUS_COL).text().startswith("Stopping…")
     controller.finish.set()
 
 

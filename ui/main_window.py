@@ -1,6 +1,6 @@
 import logging
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple, Union
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPalette
@@ -121,7 +121,7 @@ class MainWindow(QMainWindow):
         # Service name to the bridge carrying its action's waits, and to the
         # (phase, deadline) of any wait currently running on it.
         self._stop_waits: Dict[str, StopWaitBridge] = {}
-        self._stop_deadlines: Dict[str, tuple] = {}
+        self._stop_deadlines: Dict[str, Tuple[str, float]] = {}
         self._last_status: Dict[str, ServiceStatus] = {}
         self._last_refresh: Optional[float] = None
         self._workers: list = []  # keep strong refs so QThreads aren't GC'd mid-run
@@ -701,7 +701,7 @@ class MainWindow(QMainWindow):
         for button in remove_widget.findChildren(QPushButton):
             button.setEnabled(enabled)
 
-    def _on_bulk_action_finished(self, results) -> None:
+    def _on_bulk_action_finished(self, results: Union[List[ActionResult], Exception]) -> None:
         if isinstance(results, Exception):
             # ActionWorker fails closed and delivers the exception as the payload.
             self._logger.error(f"{self._bulk_label}: failed: {results}")
