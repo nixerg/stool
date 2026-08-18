@@ -1658,3 +1658,46 @@ def MainWindow_(qtbot):
     window.show()
     qtbot.waitExposed(window)
     return window
+
+
+# --- refresh age --------------------------------------------------------
+
+
+def test_refresh_age_starts_as_never(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    controller.poll_result = {}
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.refresh_age_label.text() == "not refreshed yet"
+
+
+def test_refresh_age_resets_when_a_poll_lands(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    controller.poll_result = {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.STOPPED, None),
+    }
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    window.refresh_button.click()
+    qtbot.waitUntil(lambda: window.refresh_age_label.text() == "refreshed 0s ago", timeout=2000)
+
+
+def test_refresh_age_counts_up_from_the_last_poll(qtbot):
+    import time
+
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    window._last_refresh = time.monotonic() - 5
+    window._update_refresh_age()
+
+    assert window.refresh_age_label.text() == "refreshed 5s ago"

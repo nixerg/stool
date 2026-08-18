@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import Qt, QTimer
@@ -62,6 +63,11 @@ _ROW_BUTTON_WIDTH = 32
 _PID_DIGITS = 6
 _PID_CELL_PADDING = 16
 
+_REFRESH_AGE_NEVER = "not refreshed yet"
+
+# The countdown and the refresh age both change once a second.
+_TICK_INTERVAL_MS = 1000
+
 # A flat header disappears into the rows. This lifts it off them without turning
 # it into a band of colour: a grey a few shades down from the row background, and
 # a line under it to seat the table.
@@ -104,6 +110,7 @@ class MainWindow(QMainWindow):
         self._bulk_label = ""
         # Last PID seen per service name, so the kill button knows what to kill.
         self._pids: Dict[str, Optional[int]] = {}
+        self._last_refresh: Optional[float] = None
         self._workers: list = []  # keep strong refs so QThreads aren't GC'd mid-run
         self._logger = logging.getLogger("service_control")
 
@@ -120,6 +127,12 @@ class MainWindow(QMainWindow):
         self._poll_timer.setInterval(int(app_config.poll_interval_seconds * 1000))
         self._poll_timer.timeout.connect(self._start_poll)
         self._poll_timer.start()
+
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(_TICK_INTERVAL_MS)
+        self._tick_timer.timeout.connect(self._on_tick)
+        self._tick_timer.start()
+
         self._start_poll()
 
     def _build_ui(self) -> None:
@@ -158,6 +171,11 @@ class MainWindow(QMainWindow):
         self.add_service_button.clicked.connect(self._on_add_service_clicked)
         add_row.addWidget(self.add_service_button)
         add_row.addStretch()
+
+        # Sits after the stretch, so it stays pinned to the right edge of the row.
+        self.refresh_age_label = QLabel(_REFRESH_AGE_NEVER)
+        self.refresh_age_label.setToolTip("How old the status and PID readings are")
+        add_row.addWidget(self.refresh_age_label)
 
         bulk_row = QHBoxLayout()
         self.stop_all_button = QPushButton("Stop All")
@@ -438,7 +456,23 @@ class MainWindow(QMainWindow):
         self._poll_worker.poll_finished.connect(self._on_poll_finished)
         self._poll_worker.start()
 
+    def _on_tick(self) -> None:
+        self._update_refresh_age()
+
+    def _update_refresh_age(self) -> None:
+        if self._last_refresh is None:
+            self.refresh_age_label.setText(_REFRESH_AGE_NEVER)
+            return
+        seconds = int(time.monotonic() - self._last_refresh)
+        self.refresh_age_label.setText(f"refreshed {seconds}s ago")
+
     def _on_poll_finished(self, results: Dict[str, ServiceInfo]) -> None:
+        # Measures the age of the data on screen, so the automatic poll resets it
+        # too: the number normally sits near zero and climbs only when polling
+        # stalls, which is the condition worth seeing.
+        self._last_refresh = time.monotonic()
+        self._update_refresh_age()
+
         # Re-read the rows from the current service list: a removal may have landed
         # while this poll was in flight.
         for row, svc in enumerate(self._services):
@@ -626,6 +660,7 @@ class MainWindow(QMainWindow):
         its references to them) go away — otherwise Qt aborts with
         'QThread: Destroyed while thread is still running'."""
         self._poll_timer.stop()
+        self._tick_timer.stop()
         if self._poll_worker is not None and self._poll_worker.isRunning():
             self._poll_worker.wait(_WORKER_SHUTDOWN_WAIT_MS)
         for worker in list(self._workers):
