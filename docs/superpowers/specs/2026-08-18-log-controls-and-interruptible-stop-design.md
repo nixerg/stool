@@ -177,7 +177,9 @@ someone could delete, so it gets a comment and a dedicated test.
 
 New state:
 
-- `_stop_deadlines: Dict[str, float]` — service name to monotonic deadline.
+- `_stop_deadlines: Dict[str, Tuple[str, float]]` — service name to `(phase,
+  monotonic deadline)`. The phase has to live here as well: both the ✕ gating
+  and the status label are derived from it.
 - `_stop_waits: Dict[str, StopWaitBridge]` — so ✕ knows what to cancel.
 - `_last_status: Dict[str, ServiceStatus]` — see below.
 - `_tick_timer` — a 1Hz `QTimer`, shared with the refresh-age readout.
@@ -204,8 +206,11 @@ included. Interruptibility is derived from the phase on both sides — the
 controller checks `cancelled()` only in the graceful loop, the UI enables ✕ only
 for `GRACEFUL` — so there is no separate flag that could drift out of step.
 
-`_on_kill_clicked` gains a branch at the top: if the service has an entry in
-`_stop_waits`, call `cancel()` and return. **No confirmation dialog and no
+`_on_kill_clicked` gains a branch at the top: if the service has a `GRACEFUL`
+entry in `_stop_deadlines`, call `cancel()` on its bridge and return. (Keying
+this off `_stop_waits` instead would be wrong — a bridge is registered for the
+whole action, including one with no wait running, so ✕ would silently do nothing
+during a plain start rather than taking the confirm-then-kill path.) **No confirmation dialog and no
 second worker.** Pressing ✕ during a countdown changes *when* the force-kill
 happens, not *whether* — the wait was going to force-kill regardless, and the
 user is watching a countdown that says so. The existing confirm-then-kill path
@@ -274,7 +279,11 @@ signature — every call site is unchanged — but is reimplemented as:
 
 1. Look the name up in a filename map. An unknown name still raises `KeyError`.
 2. Load the PNG, scale to `size * ratio` with `Qt.SmoothTransformation` (the
-   sources are 64px and 100px, downscaled to 16).
+   sources are 64px and 100px, downscaled to 16), and set the scaled pixmap's
+   device pixel ratio to `ratio`. Without that last part the painter reads the
+   source's raw pixels as logical units and draws the glyph `ratio` times too
+   large, cropped to the target — invisible at ratio 1, so only a scaled display
+   shows it.
 3. Tint: fill with `color` through `CompositionMode_SourceIn`, so the glyph
    takes the palette's text colour and survives a dark theme. The assets are
    black on transparent and would otherwise vanish.
@@ -315,8 +324,10 @@ it, not by a test.
 - `cancelled()` returning true breaks the graceful wait and proceeds to the
   kill.
 - `cancelled()` is not consulted during the post-kill wait.
-- During a bulk stop, cancelling one service's wait does not cancel the next
-  service's.
+(The "cancelling one service's wait during a bulk stop does not cancel the
+next service's" case belongs to `tests/test_worker.py` instead — it is the
+bridge's `_cancel.clear()` that guarantees it, and a controller-level test
+double cannot express it.)
 
 `tests/test_main_window.py`:
 
