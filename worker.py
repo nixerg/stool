@@ -1,9 +1,10 @@
+import threading
 from typing import Callable, List
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QObject, QThread, Signal
 
 from config import ServiceConfig
-from controller import ServiceController
+from controller import ServiceController, StopPhase
 
 
 class PollWorker(QThread):
@@ -34,3 +35,41 @@ class ActionWorker(QThread):
         except Exception as exc:
             result = exc
         self.action_finished.emit(result)
+
+
+class StopWaitBridge(QObject):
+    """Carries a stop's waits across the thread boundary.
+
+    ServiceController calls started/ended/cancelled from the worker thread. This
+    object is built on the UI thread, so Qt queues the signals onto it and the
+    window's slots may touch widgets. Cancellation travels the other way as a
+    flag rather than a signal: ActionWorker.run() never starts an event loop, so
+    a queued slot would not be delivered until the wait it was meant to
+    interrupt had already finished."""
+
+    wait_started = Signal(str, str, float)  # service name, StopPhase value, seconds
+    wait_ended = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cancel = threading.Event()
+
+    # -- called on the worker thread, by ServiceController --
+
+    def started(self, service_name: str, phase: StopPhase, seconds: float) -> None:
+        # One bridge serves a whole bulk action, and those run service by service:
+        # a cancellation left set would skip every remaining service's wait and
+        # force-kill the lot of them.
+        self._cancel.clear()
+        self.wait_started.emit(service_name, phase.value, seconds)
+
+    def ended(self, service_name: str) -> None:
+        self.wait_ended.emit(service_name)
+
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    # -- called on the UI thread --
+
+    def cancel(self) -> None:
+        self._cancel.set()
