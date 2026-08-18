@@ -61,6 +61,36 @@ class FakeClock:
         return self.value
 
 
+class RecordingWait:
+    """Records the waits stop_service reports, and can cut one short.
+
+    `cancel_after` is how many cancellation checks to answer False before
+    answering True; None never cancels."""
+
+    def __init__(self, cancel_after=None):
+        self.events = []          # ("started", name, phase, seconds) | ("ended", name)
+        self.checked_phases = []  # the phase in progress at each cancelled() call
+        self._cancel_after = cancel_after
+        self._checks = 0
+        self._phase = None
+
+    def started(self, service_name, phase, seconds):
+        self._phase = phase
+        self.events.append(("started", service_name, phase, seconds))
+
+    def ended(self, service_name):
+        self._phase = None
+        self.events.append(("ended", service_name))
+
+    def cancelled(self):
+        self.checked_phases.append(self._phase)
+        self._checks += 1
+        return self._cancel_after is not None and self._checks > self._cancel_after
+
+    def phases(self):
+        return [event[2] for event in self.events if event[0] == "started"]
+
+
 def make_controller(backend, default_kill_timeout=30, clock=None, start_timeout=30):
     clock = clock or FakeClock()
     logger = logging.getLogger("test_controller")
@@ -333,6 +363,121 @@ def test_stop_service_refuses_to_kill_shared_host_process():
     assert backend.killed_pids == []
     assert result.success is False
     assert "shared host process" in result.message
+
+
+def test_stop_service_reports_the_graceful_wait():
+    from controller import StopPhase
+
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [
+        ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
+        ServiceInfo("Spooler", ServiceStatus.STOPPED, None),
+    ]
+    controller = make_controller(backend, default_kill_timeout=30)
+    wait = RecordingWait()
+
+    controller.stop_service(SVC, wait)
+
+    assert wait.events[0] == ("started", "Spooler", StopPhase.GRACEFUL, 30)
+    assert wait.events[-1] == ("ended", "Spooler")
+
+
+def test_stop_service_reports_no_wait_when_the_service_is_already_stopped():
+    """A countdown flashed onto a row for a stop that never had to wait is noise."""
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.STOPPED, None)]
+    controller = make_controller(backend)
+    wait = RecordingWait()
+
+    controller.stop_service(SVC, wait)
+
+    assert wait.events == []
+
+
+def test_stop_service_ends_the_wait_when_the_backend_starts_erroring():
+    """The loop breaks out early here; a countdown left running on a row whose
+    action has finished is worse than no countdown."""
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [
+        ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
+        RuntimeError("rpc server unavailable"),
+    ]
+    controller = make_controller(backend, default_kill_timeout=30)
+    wait = RecordingWait()
+
+    controller.stop_service(SVC, wait)
+
+    assert ("ended", "Spooler") in wait.events
+
+
+def test_cancelling_the_graceful_wait_kills_without_waiting_out_the_timeout():
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210)]
+    clock = FakeClock(step=1.0)
+    controller = make_controller(backend, default_kill_timeout=300, clock=clock)
+    _stop_reporting_running_when_killed(backend)
+    wait = RecordingWait(cancel_after=0)
+
+    result = controller.stop_service(SVC, wait)
+
+    assert backend.killed_pids == [4210]
+    assert result.success is True
+    # A 300s timeout waited out at one second per query would leave the clock far
+    # past this; the cancel short-circuited it after a single poll.
+    assert clock.value < 20
+
+
+def test_the_post_kill_wait_is_reported_as_its_own_phase():
+    """The SCM still answers Running here, so the UI needs to know not to show it."""
+    from controller import StopPhase
+
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210)]
+    clock = FakeClock(step=5.0)
+    controller = make_controller(backend, default_kill_timeout=10, clock=clock)
+    _stop_reporting_running_when_killed(backend)
+    wait = RecordingWait()
+
+    controller.stop_service(SVC, wait)
+
+    assert wait.phases() == [StopPhase.GRACEFUL, StopPhase.AFTER_KILL]
+
+
+def test_the_post_kill_wait_is_not_cancellable():
+    """Once the process is killed there is nothing left to skip ahead to, so the
+    wait for the SCM to catch up must run regardless of the cancel flag."""
+    from controller import StopPhase
+
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210)]
+    clock = FakeClock(step=5.0)
+    controller = make_controller(backend, default_kill_timeout=10, clock=clock)
+    _stop_reporting_running_when_killed(backend)
+    wait = RecordingWait(cancel_after=0)
+
+    result = controller.stop_service(SVC, wait)
+
+    assert result.success is True
+    assert StopPhase.AFTER_KILL not in wait.checked_phases
+
+
+def test_stop_all_reports_a_wait_for_each_service():
+    from controller import StopPhase
+
+    other = ServiceConfig(name="MyCustomSvc", display_name="My Custom Service")
+    backend = FakeBackend()
+    for name in ("Spooler", "MyCustomSvc"):
+        backend.status_sequence[name] = [
+            ServiceInfo(name, ServiceStatus.RUNNING, 4210),
+            ServiceInfo(name, ServiceStatus.STOPPED, None),
+        ]
+    controller = make_controller(backend)
+    wait = RecordingWait()
+
+    controller.stop_all([SVC, other], wait)
+
+    assert wait.phases() == [StopPhase.GRACEFUL, StopPhase.GRACEFUL]
+    assert [e[1] for e in wait.events if e[0] == "started"] == ["Spooler", "MyCustomSvc"]
 
 
 def test_restart_service_stops_then_starts():

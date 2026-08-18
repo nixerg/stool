@@ -1,5 +1,6 @@
 import time
 from dataclasses import dataclass
+from enum import Enum
 from typing import Callable, Dict, List, Optional
 
 from config import ServiceConfig
@@ -12,6 +13,35 @@ class ActionResult:
     action: str
     success: bool
     message: str
+
+
+class StopPhase(str, Enum):
+    """Which of stop_service's two waits is running."""
+
+    # Waiting for the service to stop of its own accord. Can be cut short.
+    GRACEFUL = "graceful"
+    # Process killed; waiting for the SCM to notice and report it stopped.
+    AFTER_KILL = "after_kill"
+
+
+class StopWait:
+    """What stop_service reports, and asks about, while it waits during a stop.
+
+    This default does nothing. Only the UI needs to watch a wait; the controller's
+    own tests and any other caller want a stop that simply runs, and a null object
+    keeps the wait loop free of "is anyone listening" branches."""
+
+    def started(self, service_name: str, phase: StopPhase, seconds: float) -> None:
+        pass
+
+    def ended(self, service_name: str) -> None:
+        pass
+
+    def cancelled(self) -> bool:
+        return False
+
+
+_NO_WAIT = StopWait()
 
 
 class ServiceController:
@@ -90,7 +120,7 @@ class ServiceController:
         self._logger.info(f"{svc.display_name}: started")
         return ActionResult(svc.name, "start", True, "started")
 
-    def stop_service(self, svc: ServiceConfig) -> ActionResult:
+    def stop_service(self, svc: ServiceConfig, wait: StopWait = _NO_WAIT) -> ActionResult:
         self._logger.info(f"{svc.display_name}: stop requested")
         timeout = svc.kill_timeout_seconds if svc.kill_timeout_seconds is not None else self._default_kill_timeout
 
@@ -105,14 +135,28 @@ class ServiceController:
         if info is None:
             # The very first query failed: nothing is known, so no PID to fall back on.
             info = ServiceInfo(name=svc.name, status=ServiceStatus.UNKNOWN, pid=None)
-        else:
-            while info.status != ServiceStatus.STOPPED and self._time() < deadline:
-                self._sleep(self._wait_poll_interval)
-                next_info = self._query_while_waiting(svc)
-                if next_info is None:
-                    # Backend is erroring; stop waiting and act on the last known info.
-                    break
-                info = next_info
+        elif info.status != ServiceStatus.STOPPED:
+            # Reported only when there is actually a wait: a service already stopped
+            # by the first query would otherwise flash a countdown onto its row.
+            wait.started(svc.name, StopPhase.GRACEFUL, timeout)
+            try:
+                while info.status != ServiceStatus.STOPPED and self._time() < deadline:
+                    self._sleep(self._wait_poll_interval)
+                    if wait.cancelled():
+                        self._logger.info(
+                            f"{svc.display_name}: not waiting out the rest of the stop "
+                            f"timeout, killing now"
+                        )
+                        break
+                    next_info = self._query_while_waiting(svc)
+                    if next_info is None:
+                        # Backend is erroring; stop waiting and act on the last known info.
+                        break
+                    info = next_info
+            finally:
+                # An erroring backend leaves the loop early, and a countdown still
+                # running on a finished row is worse than no countdown.
+                wait.ended(svc.name)
 
         if info.status == ServiceStatus.STOPPED:
             self._logger.info(f"{svc.display_name}: stopped")
@@ -136,7 +180,11 @@ class ServiceController:
             # it does, the service still counts as running and a start request is
             # rejected as "already running" — which start() treats as the desired
             # end state, so a restart would silently leave the service down.
-            stopped = self._wait_for_status(svc, ServiceStatus.STOPPED, self._time() + timeout)
+            wait.started(svc.name, StopPhase.AFTER_KILL, timeout)
+            try:
+                stopped = self._wait_for_status(svc, ServiceStatus.STOPPED, self._time() + timeout)
+            finally:
+                wait.ended(svc.name)
             if stopped is False:
                 self._logger.error(
                     f"{svc.display_name}: killed PID {info.pid} but the service is still not "
@@ -212,8 +260,8 @@ class ServiceController:
                 return False
             self._sleep(self._wait_poll_interval)
 
-    def restart_service(self, svc: ServiceConfig) -> ActionResult:
-        stop_result = self.stop_service(svc)
+    def restart_service(self, svc: ServiceConfig, wait: StopWait = _NO_WAIT) -> ActionResult:
+        stop_result = self.stop_service(svc, wait)
         if not stop_result.success:
             return ActionResult(svc.name, "restart", False, f"stop failed: {stop_result.message}")
         start_result = self.start_service(svc)
@@ -222,8 +270,8 @@ class ServiceController:
     def start_all(self, services: List[ServiceConfig]) -> List[ActionResult]:
         return [self.start_service(svc) for svc in services]
 
-    def stop_all(self, services: List[ServiceConfig]) -> List[ActionResult]:
-        return [self.stop_service(svc) for svc in services]
+    def stop_all(self, services: List[ServiceConfig], wait: StopWait = _NO_WAIT) -> List[ActionResult]:
+        return [self.stop_service(svc, wait) for svc in services]
 
-    def restart_all(self, services: List[ServiceConfig]) -> List[ActionResult]:
-        return [self.restart_service(svc) for svc in services]
+    def restart_all(self, services: List[ServiceConfig], wait: StopWait = _NO_WAIT) -> List[ActionResult]:
+        return [self.restart_service(svc, wait) for svc in services]
