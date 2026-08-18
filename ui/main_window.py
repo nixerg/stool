@@ -636,7 +636,10 @@ class MainWindow(QMainWindow):
 
     def _on_row_action_finished(self, svc: ServiceConfig, result: ActionResult) -> None:
         self._busy_services.discard(svc.name)
+        # Both are normally cleared by wait_ended; clearing again here means a
+        # wait that never reports its end cannot pin the row's status forever.
         self._stop_waits.pop(svc.name, None)
+        self._stop_deadlines.pop(svc.name, None)
         row = self._row_of(svc.name)
         if row is not None:
             self._set_row_buttons_enabled(row, True)
@@ -709,6 +712,7 @@ class MainWindow(QMainWindow):
             )
         self._busy_services.clear()
         self._stop_waits.clear()
+        self._stop_deadlines.clear()
         self._set_bulk_buttons_enabled(True)
         self._start_poll()
 

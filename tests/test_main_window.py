@@ -1838,3 +1838,31 @@ def test_the_status_cell_returns_to_the_polled_status_after_the_wait(qtbot):
         lambda: window.table.item(0, _STATUS_COL).text() == "Stopped", timeout=5000
     )
     assert kill_button(window, 0).isEnabled() is False
+
+
+class NeverEndingWaitController(StubController):
+    """Reports a wait start and then returns without ever reporting its end, the
+    way a controller with a broken try/finally would."""
+
+    def stop_service(self, svc, wait=None):
+        from controller import StopPhase
+
+        wait.started(svc.name, StopPhase.GRACEFUL, 30)
+        return super().stop_service(svc)
+
+
+def test_a_wait_that_never_ends_is_still_cleaned_up_when_the_action_finishes(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = NeverEndingWaitController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    stop_button = window.table.cellWidget(0, 3).findChild(object, "stop_button")
+    stop_button.click()
+    qtbot.waitUntil(lambda: not window._busy_services, timeout=5000)
+
+    # A stranded deadline would pin the row's status cell for the rest of the
+    # session, since _on_tick keeps re-rendering every service it names.
+    assert window._stop_deadlines == {}
+    assert window._stop_waits == {}
