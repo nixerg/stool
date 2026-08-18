@@ -180,9 +180,26 @@ class MainWindow(QMainWindow):
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
 
+        # Clears the view only. The log file is the record, and a button that
+        # quietly truncated it would be a trap.
+        log_row = QHBoxLayout()
+        self.clear_log_button = QPushButton("Clear")
+        self.clear_log_button.setToolTip("Clear the log shown here; the log file is not touched")
+        self.clear_log_button.clicked.connect(self.log_view.clear)
+        log_row.addWidget(self.clear_log_button)
+        log_row.addStretch()
+
+        # Mirrors the table pane: the buttons that act on a pane live in it, so
+        # they move with it when the split is dragged.
+        log_pane = QWidget()
+        log_layout = QVBoxLayout(log_pane)
+        log_layout.setContentsMargins(0, 0, 0, 0)
+        log_layout.addWidget(self.log_view)
+        log_layout.addLayout(log_row)
+
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         self.splitter.addWidget(table_pane)
-        self.splitter.addWidget(self.log_view)
+        self.splitter.addWidget(log_pane)
         # Neither pane may be dragged shut: a collapsed pane looks like a bug and
         # leaves no handle-adjacent area to drag it back open.
         self.splitter.setChildrenCollapsible(False)

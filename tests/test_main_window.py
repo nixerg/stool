@@ -140,6 +140,19 @@ def test_log_emitter_appends_to_log_view(qtbot):
     assert "Spooler: stop requested" in window.log_view.toPlainText()
 
 
+def test_clear_button_empties_the_log_view(qtbot):
+    from ui.main_window import MainWindow
+
+    emitter = QtLogEmitter()
+    window = MainWindow(make_app_config(), StubController(), emitter)
+    qtbot.addWidget(window)
+    emitter.log_emitted.emit("12:00:00  Spooler: stop requested")
+
+    window.clear_log_button.click()
+
+    assert window.log_view.toPlainText() == ""
+
+
 def test_row_stop_button_calls_controller_and_refreshes(qtbot):
     from ui.main_window import MainWindow
 
@@ -777,12 +790,14 @@ def test_table_and_log_live_in_a_splitter(qtbot):
     qtbot.addWidget(window)
 
     assert window.splitter.count() == 2
-    assert window.splitter.indexOf(window.log_view) == 1
+    assert window.splitter.widget(1).isAncestorOf(window.log_view)
     # The table pane carries the buttons that act on the table, so they travel
     # with it rather than staying pinned above the log.
     assert window.splitter.widget(0).isAncestorOf(window.table)
     assert window.splitter.widget(0).isAncestorOf(window.add_service_button)
     assert window.splitter.widget(0).isAncestorOf(window.stop_all_button)
+    # The Clear button acts on the log, so it travels with the log pane.
+    assert window.splitter.widget(1).isAncestorOf(window.clear_log_button)
 
 
 def test_splitter_sizes_restored_from_config(qtbot):
