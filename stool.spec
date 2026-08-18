@@ -4,9 +4,6 @@
 # bundled: the app reads and writes it (services are added and removed from the
 # UI), so it has to stay an ordinary file next to the exe.
 
-block_cipher = None
-
-
 a = Analysis(
     ["main.py"],
     pathex=[],
@@ -20,19 +17,15 @@ a = Analysis(
     # Test-only and unused-backend packages that would otherwise be pulled in
     # through transitive imports and bloat the exe.
     excludes=["pytest", "pytestqt", "tkinter", "PySide6.QtWebEngineCore"],
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=block_cipher,
     noarchive=False,
 )
 
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+pyz = PYZ(a.pure)
 
 exe = EXE(
     pyz,
     a.scripts,
     a.binaries,
-    a.zipfiles,
     a.datas,
     [],
     name="ServiceControl",
