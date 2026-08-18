@@ -61,7 +61,7 @@ class FakeClock:
         return self.value
 
 
-def make_controller(backend, default_kill_timeout=30, clock=None):
+def make_controller(backend, default_kill_timeout=30, clock=None, start_timeout=30):
     clock = clock or FakeClock()
     logger = logging.getLogger("test_controller")
     logger.handlers.clear()
@@ -73,6 +73,7 @@ def make_controller(backend, default_kill_timeout=30, clock=None):
         sleep_func=lambda seconds: None,
         time_func=clock.now,
         wait_poll_interval=0.1,
+        start_timeout=start_timeout,
     )
 
 
@@ -114,12 +115,55 @@ def test_poll_all_logs_not_installed_once(caplog):
 
 def test_start_service_success():
     backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.RUNNING, 100)]
     controller = make_controller(backend)
 
     result = controller.start_service(SVC)
 
     assert result == ActionResult("Spooler", "start", True, "started")
     assert backend.start_calls == ["Spooler"]
+
+
+def test_start_service_waits_through_start_pending():
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [
+        ServiceInfo("Spooler", ServiceStatus.STOPPED, None),
+        ServiceInfo("Spooler", ServiceStatus.START_PENDING, 100),
+        ServiceInfo("Spooler", ServiceStatus.RUNNING, 100),
+    ]
+    controller = make_controller(backend)
+
+    result = controller.start_service(SVC)
+
+    assert result.success is True
+
+
+def test_start_service_fails_when_service_never_reaches_running(caplog):
+    """The start call only queues the start, and a start against a service the SCM
+    still has registered as running is swallowed as already-running. Logging
+    "started" off the call returning reports a service that is down as up."""
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.STOPPED, None)]
+    clock = FakeClock(step=5.0)
+    controller = make_controller(backend, clock=clock, start_timeout=10)
+
+    with caplog.at_level(logging.INFO, logger="test_controller"):
+        result = controller.start_service(SVC)
+
+    assert result.success is False
+    assert not [r for r in caplog.records if r.message.endswith(": started")]
+
+
+def test_start_service_reports_success_when_status_is_unreadable():
+    """Killed-but-unverifiable is reported as success elsewhere for the same reason:
+    an unreadable status is not evidence that the start failed."""
+    backend = FakeBackend()
+    backend.raise_on_query["Spooler"] = RuntimeError("rpc server unavailable")
+    controller = make_controller(backend)
+
+    result = controller.start_service(SVC)
+
+    assert result.success is True
 
 
 def test_start_service_failure():
@@ -150,12 +194,74 @@ def test_stop_service_timeout_kills_pid():
     backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210)]
     clock = FakeClock(step=5.0)  # advances fast so the loop hits the deadline quickly
     controller = make_controller(backend, default_kill_timeout=10, clock=clock)
+    _stop_reporting_running_when_killed(backend)
 
     result = controller.stop_service(SVC)
 
     assert backend.killed_pids == [4210]
     assert result.success is True
     assert "killed PID 4210" in result.message
+
+
+def _stop_reporting_running_when_killed(backend, lag_queries=1):
+    """Make the fake SCM catch up `lag_queries` polls after the process is killed.
+
+    Kills are asynchronous: TerminateProcess returns long before the SCM notices
+    the process is gone and moves the service to STOPPED."""
+    original_kill = backend.kill_pid
+
+    def kill_pid(pid):
+        original_kill(pid)
+        seq = backend.status_sequence["Spooler"]
+        del seq[:]
+        seq.extend([ServiceInfo("Spooler", ServiceStatus.RUNNING, pid)] * lag_queries)
+        seq.append(ServiceInfo("Spooler", ServiceStatus.STOPPED, None))
+
+    backend.kill_pid = kill_pid
+
+
+def test_stop_service_waits_for_scm_to_report_stopped_after_kill():
+    """The kill is asynchronous. Reporting the stop done before the SCM catches up
+    lets restart_service issue a start that the SCM rejects as "already running",
+    which the backend treats as success -- the service silently stays down."""
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210)]
+    clock = FakeClock(step=5.0)
+    controller = make_controller(backend, default_kill_timeout=10, clock=clock)
+    _stop_reporting_running_when_killed(backend)
+
+    result = controller.stop_service(SVC)
+
+    assert result.success is True
+    # The last thing it saw must be STOPPED, not the stale RUNNING it killed on.
+    assert backend.status_sequence["Spooler"][0].status == ServiceStatus.STOPPED
+
+
+def test_stop_service_fails_if_service_still_running_after_kill():
+    """Process killed but the SCM still reports it running: the service is in no
+    state to be started, so the stop must not be reported as successful."""
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210)]
+    clock = FakeClock(step=5.0)
+    controller = make_controller(backend, default_kill_timeout=10, clock=clock)
+
+    result = controller.stop_service(SVC)
+
+    assert backend.killed_pids == [4210]
+    assert result.success is False
+    assert "4210" in result.message
+
+
+def test_restart_service_does_not_start_when_kill_leaves_service_running():
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210)]
+    clock = FakeClock(step=5.0)
+    controller = make_controller(backend, default_kill_timeout=10, clock=clock)
+
+    result = controller.restart_service(SVC)
+
+    assert backend.start_calls == []
+    assert result.success is False
 
 
 def test_stop_service_timeout_no_pid_no_kill():
@@ -231,7 +337,11 @@ def test_stop_service_refuses_to_kill_shared_host_process():
 
 def test_restart_service_stops_then_starts():
     backend = FakeBackend()
-    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.STOPPED, None)]
+    # Stopped for the stop's confirmation query, running once the start has taken.
+    backend.status_sequence["Spooler"] = [
+        ServiceInfo("Spooler", ServiceStatus.STOPPED, None),
+        ServiceInfo("Spooler", ServiceStatus.RUNNING, 100),
+    ]
     controller = make_controller(backend)
 
     result = controller.restart_service(SVC)

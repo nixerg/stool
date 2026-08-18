@@ -1,6 +1,6 @@
 import time
 from dataclasses import dataclass
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Optional
 
 from config import ServiceConfig
 from service_manager import InstalledService, ServiceBackend, ServiceInfo, ServiceStatus
@@ -23,6 +23,7 @@ class ServiceController:
         sleep_func: Callable[[float], None] = time.sleep,
         time_func: Callable[[], float] = time.monotonic,
         wait_poll_interval: float = 0.5,
+        start_timeout: float = 30,
     ):
         self._backend = backend
         self._default_kill_timeout = default_kill_timeout
@@ -30,6 +31,7 @@ class ServiceController:
         self._sleep = sleep_func
         self._time = time_func
         self._wait_poll_interval = wait_poll_interval
+        self._start_timeout = start_timeout
         self._not_installed_logged = set()
 
     def poll_all(self, services: List[ServiceConfig]) -> Dict[str, ServiceInfo]:
@@ -68,6 +70,23 @@ class ServiceController:
         except Exception as exc:
             self._logger.error(f"{svc.display_name}: start failed: {exc}")
             return ActionResult(svc.name, "start", False, str(exc))
+
+        # The backend only queues the start, and it swallows "already running" — which
+        # is what the SCM answers for a service whose process was killed moments ago
+        # and not yet reaped. Neither says the service came up, so confirm it did
+        # rather than reporting a start nobody performed.
+        running = self._wait_for_status(svc, ServiceStatus.RUNNING, self._time() + self._start_timeout)
+        if running is False:
+            self._logger.error(
+                f"{svc.display_name}: start requested but the service was not running "
+                f"after {self._start_timeout}s"
+            )
+            return ActionResult(
+                svc.name, "start", False, f"not running after {self._start_timeout}s"
+            )
+        if running is None:
+            self._logger.warning(f"{svc.display_name}: could not confirm the service is running")
+
         self._logger.info(f"{svc.display_name}: started")
         return ActionResult(svc.name, "start", True, "started")
 
@@ -111,6 +130,30 @@ class ServiceController:
             except Exception as exc:
                 self._logger.error(f"{svc.display_name}: kill failed: {exc}")
                 return ActionResult(svc.name, "stop", False, f"kill failed: {exc}")
+
+            # Killing the process is asynchronous: it returns well before the SCM
+            # notices the process is gone and moves the service to STOPPED. Until
+            # it does, the service still counts as running and a start request is
+            # rejected as "already running" — which start() treats as the desired
+            # end state, so a restart would silently leave the service down.
+            stopped = self._wait_for_status(svc, ServiceStatus.STOPPED, self._time() + timeout)
+            if stopped is False:
+                self._logger.error(
+                    f"{svc.display_name}: killed PID {info.pid} but the service is still not "
+                    f"reported stopped after {timeout}s"
+                )
+                return ActionResult(
+                    svc.name, "stop", False, f"killed PID {info.pid} but service still not stopped"
+                )
+            if stopped is None:
+                # Status is unreadable, so the kill cannot be confirmed. Report success
+                # anyway: refusing here would keep restart_service from even trying to
+                # start the service, and a genuinely unreachable SCM fails the start
+                # loudly rather than silently.
+                self._logger.warning(
+                    f"{svc.display_name}: killed PID {info.pid} but could not confirm it stopped"
+                )
+
             self._logger.info(f"{svc.display_name}: did not stop gracefully, killed PID {info.pid}")
             return ActionResult(svc.name, "stop", True, f"killed PID {info.pid}")
 
@@ -149,6 +192,25 @@ class ServiceController:
         except Exception as exc:
             self._logger.error(f"{svc.display_name}: status query failed while waiting: {exc}")
             return None
+
+    def _wait_for_status(
+        self, svc: ServiceConfig, target: ServiceStatus, deadline: float
+    ) -> Optional[bool]:
+        """Poll until the SCM reports the service in `target`.
+
+        True if it got there, False if it had not by the deadline, and None if the
+        backend started erroring — the same "stop waiting, the status is unreadable"
+        handling the graceful wait loop uses, kept distinct from a definite False so
+        the caller can tell "wrong state" from "cannot tell"."""
+        while True:
+            info = self._query_while_waiting(svc)
+            if info is None:
+                return None
+            if info.status == target:
+                return True
+            if self._time() >= deadline:
+                return False
+            self._sleep(self._wait_poll_interval)
 
     def restart_service(self, svc: ServiceConfig) -> ActionResult:
         stop_result = self.stop_service(svc)
