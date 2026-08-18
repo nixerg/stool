@@ -41,12 +41,19 @@ def default_config_path() -> str:
     return "config.json"
 
 
-def relaunch_as_admin() -> int:
+def relaunch_as_admin(config_path: Optional[str] = None) -> int:
     """Relaunch this app elevated. Returns the raw ShellExecuteW result
     (<= 32 means the relaunch failed)."""
     import ctypes
 
     params = " ".join(f'"{a}"' for a in sys.argv[1:])
+    if config_path is not None and "--config" not in sys.argv[1:]:
+        # The child is given an explicit working directory below, so leaving it to
+        # re-derive the relative default would resolve against that rather than
+        # against this process's CWD -- the elevated run would then read, and write
+        # back, a different file than the one this run was pointed at.
+        resolved = os.path.abspath(config_path)
+        params = f'{params} "--config" "{resolved}"'.strip()
     if is_frozen():
         # sys.executable is the app itself here, so there is no script to pass —
         # handing it sys.argv[0] would make the relaunched exe read its own path
@@ -77,7 +84,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
 
     if sys.platform == "win32" and not is_admin():
-        result = relaunch_as_admin()
+        result = relaunch_as_admin(args.config)
         if result <= _SHELL_EXECUTE_MAX_ERROR:
             return 1
         return 0

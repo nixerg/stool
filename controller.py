@@ -170,12 +170,9 @@ class ServiceController:
             return ActionResult(svc.name, "stop", True, "stopped")
 
         if info.pid:
-            if self._backend.is_shared_host_process(info.pid):
-                self._logger.error(
-                    f"{svc.display_name}: refused to kill PID {info.pid} — it is a shared host "
-                    f"process (svchost.exe), killing it could affect unrelated services"
-                )
-                return ActionResult(svc.name, "stop", False, "refused to kill shared host process")
+            refusal = self._refuses_to_kill(svc, info.pid, "stop")
+            if refusal is not None:
+                return refusal
             try:
                 self._backend.kill_pid(info.pid)
             except Exception as exc:
@@ -215,6 +212,29 @@ class ServiceController:
         self._logger.error(f"{svc.display_name}: did not stop and no PID known, cannot kill")
         return ActionResult(svc.name, "stop", False, "did not stop, no PID known, cannot kill")
 
+    def _refuses_to_kill(self, svc: ServiceConfig, pid: int, action: str):
+        """The shared-host guard, or a refusal if it cannot be evaluated.
+
+        Returns a failed ActionResult to hand straight back, or None to proceed.
+        An unreadable process is treated as a refusal rather than a green light:
+        this gates an irreversible kill, and a protected process raising
+        AccessDenied is exactly the kind we least want to guess about."""
+        try:
+            shared = self._backend.is_shared_host_process(pid)
+        except Exception as exc:
+            self._logger.error(
+                f"{svc.display_name}: refused to kill PID {pid} — could not check whether it "
+                f"is a shared host process: {exc}"
+            )
+            return ActionResult(svc.name, action, False, "could not check for a shared host process")
+        if shared:
+            self._logger.error(
+                f"{svc.display_name}: refused to kill PID {pid} — it is a shared host "
+                f"process (svchost.exe), killing it could affect unrelated services"
+            )
+            return ActionResult(svc.name, action, False, "refused to kill shared host process")
+        return None
+
     def kill_service_process(self, svc: ServiceConfig, pid: int) -> ActionResult:
         """Kill a service's process outright, skipping the graceful stop.
 
@@ -223,12 +243,9 @@ class ServiceController:
         it, and no confirmation dialog makes that a reasonable thing to do."""
         self._logger.info(f"{svc.display_name}: kill of PID {pid} requested")
 
-        if self._backend.is_shared_host_process(pid):
-            self._logger.error(
-                f"{svc.display_name}: refused to kill PID {pid} — it is a shared host "
-                f"process (svchost.exe), killing it could affect unrelated services"
-            )
-            return ActionResult(svc.name, "kill", False, "refused to kill shared host process")
+        refusal = self._refuses_to_kill(svc, pid, "kill")
+        if refusal is not None:
+            return refusal
 
         try:
             self._backend.kill_pid(pid)

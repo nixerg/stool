@@ -19,6 +19,7 @@ class FakeBackend(ServiceBackend):
         self.killed_pids = []
         self.raise_on_query = {}
         self.shared_host_pids = set()
+        self.raise_on_shared_host_check = {}
         self.installed_services = []
         self.raise_on_list = None
 
@@ -46,6 +47,8 @@ class FakeBackend(ServiceBackend):
         self.killed_pids.append(pid)
 
     def is_shared_host_process(self, pid):
+        if pid in self.raise_on_shared_host_check:
+            raise self.raise_on_shared_host_check[pid]
         return pid in self.shared_host_pids
 
 
@@ -199,6 +202,26 @@ def test_a_service_can_override_the_start_timeout():
     # per-service override is what the wait actually ran on.
     assert result.success is False
     assert "60s" in result.message
+
+
+@pytest.mark.parametrize("action", ["stop", "kill"])
+def test_an_unreadable_process_is_refused_rather_than_killed(action, caplog):
+    """The guard gates an irreversible kill. A process we cannot inspect -- a
+    protected one raising AccessDenied, say -- is the last one to guess about."""
+    backend = FakeBackend()
+    backend.status_sequence["Spooler"] = [ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210)]
+    backend.raise_on_shared_host_check[4210] = PermissionError("access is denied")
+    controller = make_controller(backend)
+
+    with caplog.at_level(logging.INFO, logger="test_controller"):
+        if action == "stop":
+            result = controller.stop_service(SVC)
+        else:
+            result = controller.kill_service_process(SVC, 4210)
+
+    assert result.success is False
+    assert backend.killed_pids == []
+    assert any("could not check" in r.message for r in caplog.records)
 
 
 def test_start_service_reports_success_when_status_is_unreadable():

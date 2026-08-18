@@ -1229,6 +1229,50 @@ def test_kill_button_confirms_then_kills_the_pid(qtbot, monkeypatch):
     qtbot.waitUntil(lambda: controller.kill_calls == [("Spooler", 4210)], timeout=2000)
 
 
+def test_removing_a_service_forgets_everything_keyed_by_its_name(qtbot, tmp_path, monkeypatch):
+    """Five dicts are keyed by service name and populated from four places. A name
+    left behind in any of them is never collected again."""
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter(), write_config_file(tmp_path))
+    qtbot.addWidget(window)
+    poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
+    window._last_status["Spooler"] = ServiceStatus.RUNNING
+    window._stop_deadlines["Spooler"] = ("graceful", time.monotonic() + 30)
+    window._stop_waits["Spooler"] = object()
+    window._busy_services.add("Spooler")
+
+    remove_button(window, 0).click()
+
+    for state in (window._pids, window._last_status, window._stop_waits, window._stop_deadlines):
+        assert "Spooler" not in state
+    assert "Spooler" not in window._busy_services
+
+
+def test_a_pid_that_changes_under_the_confirmation_is_not_killed(qtbot, monkeypatch):
+    """QMessageBox.question runs a nested event loop, so polls keep landing while
+    the user reads it. Killing the PID they agreed to after the service died and
+    came back would end whatever unrelated process now holds that number."""
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
+
+    def answer_yes_after_a_poll_lands(*a, **k):
+        window._pids["Spooler"] = 9999
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(answer_yes_after_a_poll_lands))
+
+    kill_button(window, 0).click()
+
+    assert controller.kill_calls == []
+
+
 def test_kill_button_cancelled_kills_nothing(qtbot, monkeypatch):
     from ui.main_window import MainWindow
 
@@ -1286,7 +1330,7 @@ def test_removing_a_service_keeps_the_kill_buttons_on_the_right_rows(qtbot, tmp_
     qtbot.waitUntil(lambda: controller.kill_calls == [("W32Time", 222)], timeout=2000)
 
 
-def test_table_header_is_darker_than_the_rows(qtbot):
+def test_table_header_is_distinct_from_the_rows(qtbot):
     from PySide6.QtGui import QColor, QImage
     from ui.main_window import MainWindow
 
@@ -1301,9 +1345,27 @@ def test_table_header_is_darker_than_the_rows(qtbot):
     header_color = QColor(image.pixelColor(header.width() // 2, header.height() // 2))
 
     row_color = window.table.palette().base().color()
-    assert header_color.lightness() < row_color.lightness() - 20, (
-        f"header {header_color.name()} is not clearly darker than rows {row_color.name()}"
+    # "Differs from", not "is darker than": on a dark palette the header is the
+    # lighter of the two, and demanding darker would make dark mode a failure.
+    assert abs(header_color.lightness() - row_color.lightness()) > 20, (
+        f"header {header_color.name()} does not stand off the rows {row_color.name()}"
     )
+
+
+def test_the_header_follows_a_dark_palette(qtbot):
+    """A pinned light grey leaves the near-white text a dark theme supplies sitting
+    on it, which is how the column headings become unreadable."""
+    from PySide6.QtGui import QColor, QPalette
+    from ui.main_window import _header_style
+
+    dark = QPalette()
+    dark.setColor(QPalette.ColorRole.Base, QColor("#1e1e1e"))
+    dark.setColor(QPalette.ColorRole.Text, QColor("#f0f0f0"))
+
+    style = _header_style(dark)
+
+    background = QColor(style.split("background-color: ")[1].split(";")[0])
+    assert background.lightness() > QColor("#1e1e1e").lightness()
 
 
 def double_click_cell(qtbot, window, row, col):

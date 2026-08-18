@@ -76,16 +76,32 @@ _REFRESH_AGE_NEVER = "not refreshed yet"
 # The countdown and the refresh age both change once a second.
 _TICK_INTERVAL_MS = 1000
 
-# A flat header disappears into the rows. This lifts it off them without turning
-# it into a band of colour: a grey a few shades down from the row background, and
-# a line under it to seat the table.
-_HEADER_STYLE = """
-QHeaderView::section {
-    background-color: #d0d0d0;
+def _shifted(base: QColor, toward: QColor, amount: float) -> QColor:
+    """`base` moved a fraction of the way toward `toward`."""
+    return QColor(
+        round(base.red() + (toward.red() - base.red()) * amount),
+        round(base.green() + (toward.green() - base.green()) * amount),
+        round(base.blue() + (toward.blue() - base.blue()) * amount),
+    )
+
+
+def _header_style(palette: QPalette) -> str:
+    """A flat header disappears into the rows. This lifts it off them without
+    turning it into a band of colour: a few shades off the row background, and a
+    line under it to seat the table.
+
+    Derived from the palette rather than pinned, so it follows a dark theme the
+    way the row icons do. A hardcoded light grey would leave the near-white text
+    a dark theme supplies sitting on it, unreadable."""
+    base = palette.base().color()
+    text = palette.text().color()
+    return f"""
+QHeaderView::section {{
+    background-color: {_shifted(base, text, 0.14).name()};
     border: none;
-    border-bottom: 1px solid #a0a0a0;
+    border-bottom: 1px solid {_shifted(base, text, 0.35).name()};
     padding: 4px;
-}
+}}
 """
 
 # Nothing in this table can be selected, so the hover highlight the native styles
@@ -161,7 +177,7 @@ class MainWindow(QMainWindow):
         # the word "PID" and clips the number.
         self.table.horizontalHeader().setSectionResizeMode(_PID_COL, QHeaderView.ResizeMode.Fixed)
         self.table.setColumnWidth(_PID_COL, self._pid_column_width())
-        self.table.horizontalHeader().setStyleSheet(_HEADER_STYLE)
+        self.table.horizontalHeader().setStyleSheet(_header_style(self.palette()))
         # Qt bolds the header section above the current cell, which here means a
         # heading changing weight as a side effect of clicking a row.
         self.table.horizontalHeader().setHighlightSections(False)
@@ -425,6 +441,17 @@ class MainWindow(QMainWindow):
         self._set_bulk_buttons_enabled(True)
         self._start_poll()
 
+    def _forget(self, name: str) -> None:
+        """Drop every piece of per-service state keyed by `name`.
+
+        These dictionaries are populated from four different places, so removal
+        needs one point that knows the whole set."""
+        self._pids.pop(name, None)
+        self._last_status.pop(name, None)
+        self._stop_waits.pop(name, None)
+        self._stop_deadlines.pop(name, None)
+        self._busy_services.discard(name)
+
     def _on_remove_clicked(self, svc: ServiceConfig) -> None:
         reply = QMessageBox.question(
             self,
@@ -442,8 +469,10 @@ class MainWindow(QMainWindow):
 
         self._services.pop(row)
         self.table.removeRow(row)
-        # Otherwise re-adding the service would show its old PID until the next poll.
-        self._pids.pop(svc.name, None)
+        # Everything else keyed by this name goes too. A stale _pids entry would let
+        # _set_row_buttons_enabled arm the kill button against a dead PID if the
+        # service were re-added; the rest would simply never be collected.
+        self._forget(svc.name)
 
         try:
             remove_service_from_config(self._config_path, svc.name)
@@ -606,6 +635,17 @@ class MainWindow(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
+        # The dialog runs a nested event loop, so polls keep landing while the user
+        # reads it. If the service died and came back in that window, the PID they
+        # agreed to kill may now belong to an unrelated process -- and this is an
+        # immediate, irreversible kill. Make them look again instead.
+        if self._pids.get(svc.name) != pid:
+            self._logger.warning(
+                f"{svc.display_name}: PID changed from {pid} to {self._pids.get(svc.name)} "
+                f"while the kill was being confirmed; nothing was killed"
+            )
+            return
+
         self._start_row_action(svc, lambda: self._controller.kill_service_process(svc, pid))
 
     def _on_row_action_clicked(self, svc: ServiceConfig, action: str) -> None:
@@ -747,9 +787,10 @@ class MainWindow(QMainWindow):
             return
         try:
             update_config_fields(self._config_path, fields)
-        except ConfigError as exc:
+        except Exception as exc:
             # The user is on their way out; a dialog here would be in the way, and
-            # losing a pane position is not worth blocking the close for.
+            # losing a pane position is not worth blocking the close for -- nor is
+            # it worth an exception escaping closeEvent, so this catches broadly.
             self._logger.warning("Could not save the window layout: %s", exc)
 
     def closeEvent(self, event) -> None:

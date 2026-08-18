@@ -138,15 +138,17 @@ def test_main_relaunches_as_admin_and_exits_zero_on_success(monkeypatch):
 
     calls = []
 
-    def fake_relaunch():
-        calls.append("relaunch")
+    def fake_relaunch(config_path):
+        calls.append(config_path)
         return 42  # ShellExecuteW returns > 32 on success
 
     monkeypatch.setattr("main.relaunch_as_admin", fake_relaunch)
 
     exit_code = main([])
 
-    assert calls == ["relaunch"]
+    # The elevated child gets an explicit working directory, so it must be told
+    # which config to use rather than re-deriving a relative default there.
+    assert calls == ["config.json"]
     assert exit_code == 0
 
 
@@ -155,7 +157,7 @@ def test_main_returns_nonzero_when_relaunch_fails(monkeypatch):
     the user cancels the UAC prompt — that must not look like a successful run."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr("main.is_admin", lambda: False)
-    monkeypatch.setattr("main.relaunch_as_admin", lambda: 5)
+    monkeypatch.setattr("main.relaunch_as_admin", lambda config_path: 5)
 
     exit_code = main([])
 
