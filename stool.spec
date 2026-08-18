@@ -11,7 +11,8 @@ a = Analysis(
     ["main.py"],
     pathex=[],
     binaries=[],
-    datas=[],
+    # The row-button glyphs. Without this the packaged exe has blank buttons.
+    datas=[("res", "res")],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
