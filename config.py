@@ -60,6 +60,11 @@ _REQUIRED_TOP_LEVEL_FIELDS = ("kill_timeout_seconds", "log_file", "services")
 # because the window checks it before saving its own size back.
 MIN_WINDOW_DIMENSION = 400
 
+# The two required top-level settings have no dataclass default to borrow, so a
+# generated config needs its own starting values for them.
+_DEFAULT_KILL_TIMEOUT_SECONDS = 30
+_DEFAULT_LOG_FILE = "service_control.log"
+
 
 def _validate_positive_number(value, field_description: str) -> None:
     # bool is a subclass of int, but `true` is not a meaningful duration.
@@ -261,6 +266,35 @@ def _write_json_atomically(path: str, data: dict) -> None:
             # Cleanup of a temp file must not mask the real error, or replace a
             # successful write with a failure.
             pass
+
+
+def create_default_config(path: str) -> None:
+    """Write a starting config: every setting at its default, and no services.
+
+    A generated config is also how the settings get discovered, so the knobs are
+    written out explicitly rather than left to the loader's defaults. What the
+    app owns rather than the user -- the splitter position -- is left out; the
+    window writes that the first time it closes.
+
+    Refuses to overwrite. This exists to bootstrap a missing file, and replacing
+    a config someone already has is the one thing it must never do."""
+    if os.path.exists(path):
+        raise ConfigError(f"Config file already exists: {path}")
+
+    _write_json_atomically(path, {
+        "kill_timeout_seconds": _DEFAULT_KILL_TIMEOUT_SECONDS,
+        "start_timeout_seconds": AppConfig.start_timeout_seconds,
+        "log_file": _DEFAULT_LOG_FILE,
+        "main_window": {
+            "poll_interval_seconds": MainWindowConfig.poll_interval_seconds,
+            "width": MainWindowConfig.width,
+            "height": MainWindowConfig.height,
+        },
+        "add_service_window": {
+            "refresh_interval_seconds": AddServiceWindowConfig.refresh_interval_seconds,
+        },
+        "services": [],
+    })
 
 
 def _read_raw_config(path: str) -> dict:

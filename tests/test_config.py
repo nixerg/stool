@@ -3,6 +3,7 @@ import pytest
 
 from config import (
     append_services_to_config,
+    create_default_config,
     load_config,
     remove_service_from_config,
     update_config_section,
@@ -737,3 +738,71 @@ def test_update_config_section_rejects_a_section_that_is_not_an_object(tmp_path)
 
     with pytest.raises(ConfigError, match="main_window"):
         update_config_section(path, "main_window", {"width": 1400})
+
+
+# -- create_default_config --
+
+def test_create_default_config_writes_a_file_that_loads(tmp_path):
+    """The whole point is to get the app started, so whatever it writes has to
+    survive the loader it was written for."""
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    assert load_config(path) == AppConfig(
+        kill_timeout_seconds=30,
+        log_file="service_control.log",
+        services=[],
+        main_window=MainWindowConfig(),
+        add_service_window=AddServiceWindowConfig(),
+    )
+
+
+def test_create_default_config_starts_with_no_services(tmp_path):
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    assert json.loads(open(path, encoding="utf-8").read())["services"] == []
+
+
+def test_create_default_config_spells_out_the_settings_it_defaults(tmp_path):
+    """A generated config is also how the settings are discovered, so the knobs
+    are written out at their defaults rather than left implicit."""
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert raw["main_window"] == {"poll_interval_seconds": 2, "width": 1100, "height": 750}
+    assert raw["add_service_window"] == {"refresh_interval_seconds": 10}
+
+
+def test_create_default_config_omits_the_splitter_position(tmp_path):
+    """That one is the app's own state rather than a setting, and the window
+    writes it the first time it closes."""
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert "splitter_sizes" not in raw["main_window"]
+
+
+def test_create_default_config_refuses_to_overwrite(tmp_path):
+    """It exists to bootstrap a missing file. Replacing a config someone already
+    has is the one thing it must never do."""
+    path = write_config(tmp_path, _minimal())
+    before = open(path, encoding="utf-8").read()
+
+    with pytest.raises(ConfigError, match="already exists"):
+        create_default_config(path)
+
+    assert open(path, encoding="utf-8").read() == before
+
+
+def test_create_default_config_reports_a_directory_it_cannot_write_to(tmp_path):
+    path = str(tmp_path / "no_such_directory" / "config.json")
+
+    with pytest.raises(ConfigError, match="Could not write config file"):
+        create_default_config(path)

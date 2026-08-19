@@ -163,7 +163,9 @@ The app self-elevates via a UAC prompt on startup if not already running as
 administrator, since controlling services requires admin rights.
 
 Use `--config <path>` to point at a config file other than `config.json` in
-the current directory.
+the current directory. A path you name has to exist — the app reports it as
+missing rather than creating it, so a typo does not quietly become a fresh
+empty config. Only the default path is created for you when it is not there.
 
 ## ⚠️ Force-kill safety
 

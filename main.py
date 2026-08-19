@@ -6,7 +6,7 @@ from typing import List, Optional
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from config import ConfigError, load_config
+from config import ConfigError, create_default_config, load_config
 from controller import ServiceController
 from logger import setup_logging
 from service_manager import WindowsServiceBackend
@@ -75,16 +75,20 @@ def relaunch_as_admin(config_path: Optional[str] = None) -> int:
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Windows Services Control")
-    parser.add_argument("--config", default=default_config_path())
+    # No default filled in here: main has to tell an explicit --config from the
+    # absence of one, because only an unnamed path is created when it is missing.
+    parser.add_argument("--config", default=None)
     return parser.parse_args(argv)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
     args = parse_args(argv)
+    config_was_named = args.config is not None
+    config_path = args.config if config_was_named else default_config_path()
 
     if sys.platform == "win32" and not is_admin():
-        result = relaunch_as_admin(args.config)
+        result = relaunch_as_admin(config_path)
         if result <= _SHELL_EXECUTE_MAX_ERROR:
             return 1
         return 0
@@ -94,14 +98,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     app = QApplication(sys.argv)
 
     try:
-        app_config = load_config(args.config)
+        # Nothing to read from is not a reason to refuse to open: write a
+        # starting point and come up with an empty list. Only for the default
+        # path -- an explicit --config names a particular file, and quietly
+        # creating it would turn a typo into a fresh empty config.
+        if not config_was_named and not os.path.exists(config_path):
+            create_default_config(config_path)
+        app_config = load_config(config_path)
     except ConfigError as exc:
         QMessageBox.critical(None, "Configuration Error", str(exc))
         return 1
 
     # A relative log_file is resolved against the config file's directory, not the
     # process CWD, so the log lands next to the config that named it.
-    config_dir = os.path.dirname(os.path.abspath(args.config))
+    config_dir = os.path.dirname(os.path.abspath(config_path))
     log_path = app_config.log_file
     if not os.path.isabs(log_path):
         log_path = os.path.join(config_dir, log_path)
@@ -116,7 +126,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         start_timeout=app_config.start_timeout_seconds,
     )
 
-    window = MainWindow(app_config, controller, log_emitter, args.config)
+    window = MainWindow(app_config, controller, log_emitter, config_path)
     window.show()
     return app.exec()
 
