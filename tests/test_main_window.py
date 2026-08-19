@@ -79,7 +79,6 @@ _DEFAULT_SERVICES = (("Spooler", "Print Spooler"), ("MyCustomSvc", "My Custom Se
 def make_app_config(services=_DEFAULT_SERVICES):
     return AppConfig(
         kill_timeout_seconds=30,
-        poll_interval_seconds=2,
         log_file="unused.log",
         services=[ServiceConfig(name=name, display_name=display) for name, display in services],
     )
@@ -101,8 +100,8 @@ def test_window_starts_at_configured_size(qtbot):
     from ui.main_window import MainWindow
 
     app_config = make_app_config()
-    app_config.window_width = 1234
-    app_config.window_height = 876
+    app_config.main_window.width = 1234
+    app_config.main_window.height = 876
     window = MainWindow(app_config, StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
@@ -325,7 +324,6 @@ def write_config_file(tmp_path, service_names=("Spooler", "MyCustomSvc")):
     path = tmp_path / "config.json"
     path.write_text(json.dumps({
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "unused.log",
         "services": [{"name": name, "display_name": name} for name in service_names],
     }))
@@ -455,7 +453,7 @@ def test_dialog_is_told_which_services_are_already_controlled(qtbot, tmp_path, m
 
     calls = stub_dialog(monkeypatch, [])
     app_config = make_app_config()
-    app_config.service_list_refresh_seconds = 7
+    app_config.add_service_window.refresh_interval_seconds = 7
     window = MainWindow(app_config, StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
@@ -808,7 +806,7 @@ def test_splitter_sizes_restored_from_config(qtbot):
     from ui.main_window import MainWindow
 
     app_config = make_app_config()
-    app_config.splitter_sizes = [430, 170]
+    app_config.main_window.splitter_sizes = [430, 170]
     window = MainWindow(app_config, StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
@@ -837,7 +835,8 @@ def test_splitter_sizes_saved_on_close(qtbot, tmp_path, monkeypatch):
 
     window.close()
 
-    assert json.loads(open(config_path, encoding="utf-8").read())["splitter_sizes"] == [444, 222]
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert saved["main_window"]["splitter_sizes"] == [444, 222]
 
 
 def test_saved_splitter_sizes_can_be_loaded_again(qtbot, tmp_path, monkeypatch):
@@ -851,7 +850,7 @@ def test_saved_splitter_sizes_can_be_loaded_again(qtbot, tmp_path, monkeypatch):
 
     window.close()
 
-    assert load_config(config_path).splitter_sizes == [444, 222]
+    assert load_config(config_path).main_window.splitter_sizes == [444, 222]
 
 
 def test_degenerate_splitter_sizes_are_not_saved(qtbot, tmp_path, monkeypatch):
@@ -867,7 +866,8 @@ def test_degenerate_splitter_sizes_are_not_saved(qtbot, tmp_path, monkeypatch):
 
     window.close()
 
-    assert "splitter_sizes" not in json.loads(open(config_path, encoding="utf-8").read())
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert "splitter_sizes" not in saved.get("main_window", {})
 
 
 def test_close_survives_an_unwritable_config(qtbot, tmp_path, monkeypatch):
@@ -876,10 +876,10 @@ def test_close_survives_an_unwritable_config(qtbot, tmp_path, monkeypatch):
     import ui.main_window as main_window_module
     from config import ConfigError
 
-    def boom(path, fields):
+    def boom(path, section, fields):
         raise ConfigError("config.json is read-only")
 
-    monkeypatch.setattr(main_window_module, "update_config_fields", boom)
+    monkeypatch.setattr(main_window_module, "update_config_section", boom)
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
     window.show()
@@ -1009,7 +1009,7 @@ def test_unchanged_splitter_position_does_not_rewrite_the_config(qtbot, tmp_path
 
     config_path = write_config_file(tmp_path)
     app_config = make_app_config()
-    app_config.splitter_sizes = [444, 222]
+    app_config.main_window.splitter_sizes = [444, 222]
     window = MainWindow(app_config, StubController(), QtLogEmitter(), config_path)
     qtbot.addWidget(window)
     monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
@@ -1026,14 +1026,15 @@ def test_moved_splitter_position_does_rewrite_the_config(qtbot, tmp_path, monkey
 
     config_path = write_config_file(tmp_path)
     app_config = make_app_config()
-    app_config.splitter_sizes = [444, 222]
+    app_config.main_window.splitter_sizes = [444, 222]
     window = MainWindow(app_config, StubController(), QtLogEmitter(), config_path)
     qtbot.addWidget(window)
     monkeypatch.setattr(window.splitter, "sizes", lambda: [300, 366])
 
     window.close()
 
-    assert json.loads(open(config_path, encoding="utf-8").read())["splitter_sizes"] == [300, 366]
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert saved["main_window"]["splitter_sizes"] == [300, 366]
 
 
 # --- renaming, killing, and the header --------------------------------------
@@ -1577,7 +1578,7 @@ def test_window_size_is_saved_on_close(qtbot, tmp_path):
     window.close()
 
     saved = json.loads(open(config_path, encoding="utf-8").read())
-    assert (saved["window_width"], saved["window_height"]) == (1000, 640)
+    assert (saved["main_window"]["width"], saved["main_window"]["height"]) == (1000, 640)
 
 
 def test_saved_window_size_is_restored(qtbot, tmp_path):
@@ -1601,7 +1602,7 @@ def test_unchanged_window_size_does_not_rewrite_the_config(qtbot, tmp_path, monk
 
     config_path = write_config_file(tmp_path)
     app_config = make_app_config()
-    app_config.splitter_sizes = [444, 222]
+    app_config.main_window.splitter_sizes = [444, 222]
     window = MainWindow(app_config, StubController(), QtLogEmitter(), config_path)
     qtbot.addWidget(window)
     monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
@@ -1628,8 +1629,9 @@ def test_a_window_smaller_than_the_minimum_is_not_saved(qtbot, tmp_path):
     window.close()
 
     saved = json.loads(open(config_path, encoding="utf-8").read())
-    assert saved.get("window_width", 1100) >= MIN_WINDOW_DIMENSION
-    assert saved.get("window_height", 750) >= MIN_WINDOW_DIMENSION
+    main_window_section = saved.get("main_window", {})
+    assert main_window_section.get("width", 1100) >= MIN_WINDOW_DIMENSION
+    assert main_window_section.get("height", 750) >= MIN_WINDOW_DIMENSION
 
 
 def test_a_maximized_window_saves_the_size_it_would_restore_to(qtbot, tmp_path):
@@ -1650,7 +1652,7 @@ def test_a_maximized_window_saves_the_size_it_would_restore_to(qtbot, tmp_path):
     window.close()
 
     saved = json.loads(open(config_path, encoding="utf-8").read())
-    assert (saved["window_width"], saved["window_height"]) == (1000, 640)
+    assert (saved["main_window"]["width"], saved["main_window"]["height"]) == (1000, 640)
 
 
 def test_splitter_and_window_size_are_written_in_one_go(qtbot, tmp_path, monkeypatch):
@@ -1665,19 +1667,21 @@ def test_splitter_and_window_size_are_written_in_one_go(qtbot, tmp_path, monkeyp
     monkeypatch.setattr(window.splitter, "sizes", lambda: [300, 366])
 
     writes = []
-    real_write = config_module.update_config_fields
+    real_write = config_module.update_config_section
     monkeypatch.setattr(
-        config_module, "update_config_fields",
-        lambda path, fields: (writes.append(fields), real_write(path, fields))[1],
+        config_module, "update_config_section",
+        lambda path, section, fields: (writes.append(fields), real_write(path, section, fields))[1],
     )
     import ui.main_window as main_window_module
-    monkeypatch.setattr(main_window_module, "update_config_fields", config_module.update_config_fields)
+    monkeypatch.setattr(
+        main_window_module, "update_config_section", config_module.update_config_section
+    )
 
     window.close()
 
     assert len(writes) == 1, f"the config was written {len(writes)} times on close"
     assert writes[0]["splitter_sizes"] == [300, 366]
-    assert writes[0]["window_width"] == 1000
+    assert writes[0]["width"] == 1000
 
 
 def test_main_header_does_not_bold_its_sections(qtbot):

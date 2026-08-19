@@ -27,7 +27,7 @@ from config import (
     ServiceConfig,
     append_services_to_config,
     remove_service_from_config,
-    update_config_fields,
+    update_config_section,
     update_service_display_name,
 )
 from controller import ActionResult, ServiceController, StopPhase
@@ -134,7 +134,7 @@ class MainWindow(QMainWindow):
     ):
         super().__init__(parent)
         self.setWindowTitle("Windows Services Control")
-        self.resize(app_config.window_width, app_config.window_height)
+        self.resize(app_config.main_window.width, app_config.main_window.height)
 
         self._app_config = app_config
         self._config_path = config_path
@@ -155,7 +155,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._populate_table()
-        self._restore_splitter_sizes(app_config.splitter_sizes)
+        self._restore_splitter_sizes(app_config.main_window.splitter_sizes)
         # An empty control list has nothing to act on in bulk.
         self._set_bulk_buttons_enabled(True)
 
@@ -163,7 +163,7 @@ class MainWindow(QMainWindow):
 
         self._poll_worker = None
         self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(int(app_config.poll_interval_seconds * 1000))
+        self._poll_timer.setInterval(int(app_config.main_window.poll_interval_seconds * 1000))
         self._poll_timer.timeout.connect(self._start_poll)
         self._poll_timer.start()
 
@@ -423,7 +423,7 @@ class MainWindow(QMainWindow):
         dialog = AddServiceDialog(
             self._controller,
             {svc.name for svc in self._services},
-            self._app_config.service_list_refresh_seconds,
+            self._app_config.add_service_window.refresh_interval_seconds,
             self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -771,24 +771,27 @@ class MainWindow(QMainWindow):
 
     def _changed_layout_fields(self) -> dict:
         """The window and pane sizes worth writing back, skipping any that would
-        make the config unloadable or that the user never changed."""
+        make the config unloadable or that the user never changed.
+
+        Keys are relative to the `main_window` section, which is where they live."""
+        saved = self._app_config.main_window
         fields = {}
 
         sizes = list(self.splitter.sizes())
         # A window closed before it was ever laid out reports zero-height panes.
         # Persisting that would write a config the app then refuses to load.
         if len(sizes) == 2 and all(size > 0 for size in sizes):
-            if sizes != self._app_config.splitter_sizes:
+            if sizes != saved.splitter_sizes:
                 fields["splitter_sizes"] = sizes
 
         # A maximized window would otherwise save the size of the screen, and
         # reopen filling it without being maximized.
         size = self.normalGeometry().size() if self.isMaximized() or self.isFullScreen() else self.size()
         if size.width() >= MIN_WINDOW_DIMENSION and size.height() >= MIN_WINDOW_DIMENSION:
-            if size.width() != self._app_config.window_width:
-                fields["window_width"] = size.width()
-            if size.height() != self._app_config.window_height:
-                fields["window_height"] = size.height()
+            if size.width() != saved.width:
+                fields["width"] = size.width()
+            if size.height() != saved.height:
+                fields["height"] = size.height()
 
         return fields
 
@@ -799,7 +802,7 @@ class MainWindow(QMainWindow):
         if not fields:
             return
         try:
-            update_config_fields(self._config_path, fields)
+            update_config_section(self._config_path, "main_window", fields)
         except Exception as exc:
             # The user is on their way out; a dialog here would be in the way, and
             # losing a pane position is not worth blocking the close for -- nor is

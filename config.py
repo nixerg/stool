@@ -1,7 +1,7 @@
 import json
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Optional
 
 
@@ -18,24 +18,43 @@ class ServiceConfig:
 
 
 @dataclass
-class AppConfig:
-    kill_timeout_seconds: float
-    poll_interval_seconds: float
-    log_file: str
-    services: List[ServiceConfig]
-    # How long a start may take to show as running before it counts as failed.
-    # Optional rather than required so configs written before it existed still load.
-    start_timeout_seconds: float = 30
-    window_width: int = 1100
-    window_height: int = 750
-    # How often the Add Service dialog re-enumerates installed services. 0 = off.
-    service_list_refresh_seconds: float = 10
+class MainWindowConfig:
+    """Settings owned by the main window. Grouped under their own section so they
+    cannot be confused with the Add Service window's, which reads the same way at
+    a glance but ticks to a different clock."""
+
+    # How often the status and PID columns are re-read.
+    poll_interval_seconds: float = 2
+    width: int = 1100
+    height: int = 750
     # Heights of the table pane and the log pane, written back on close.
     # None means "no saved split yet"; the window picks its own proportions.
     splitter_sizes: Optional[List[int]] = None
 
 
-_REQUIRED_TOP_LEVEL_FIELDS = ("kill_timeout_seconds", "poll_interval_seconds", "log_file", "services")
+@dataclass
+class AddServiceWindowConfig:
+    """Settings owned by the Add Service window."""
+
+    # How often the dialog re-enumerates installed services. 0 = off.
+    refresh_interval_seconds: float = 10
+
+
+@dataclass
+class AppConfig:
+    kill_timeout_seconds: float
+    log_file: str
+    services: List[ServiceConfig]
+    # How long a start may take to show as running before it counts as failed.
+    # Optional rather than required so configs written before it existed still load.
+    start_timeout_seconds: float = 30
+    # Both sections are optional: every key in them has a default, so a config can
+    # leave either out entirely -- which is what lets a generated one stay minimal.
+    main_window: MainWindowConfig = field(default_factory=MainWindowConfig)
+    add_service_window: AddServiceWindowConfig = field(default_factory=AddServiceWindowConfig)
+
+
+_REQUIRED_TOP_LEVEL_FIELDS = ("kill_timeout_seconds", "log_file", "services")
 
 # Below this the table columns and the log view stop being readable. Public
 # because the window checks it before saving its own size back.
@@ -58,40 +77,81 @@ def _validate_non_negative_number(value, field_description: str) -> None:
         raise ConfigError(f"Config field {field_description} must not be negative, got: {value!r}")
 
 
-def _window_dimension(raw: dict, field: str, default: int) -> int:
-    if field not in raw:
+def _window_dimension(section: dict, key: str, field_description: str, default: int) -> int:
+    if key not in section:
         return default
-    value = raw[field]
+    value = section[key]
     # bool is a subclass of int, but `true` is not a meaningful pixel count.
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ConfigError(f"Config field {field} must be an integer, got: {value!r}")
+        raise ConfigError(f"Config field {field_description} must be an integer, got: {value!r}")
     if value < MIN_WINDOW_DIMENSION:
         raise ConfigError(
-            f"Config field {field} must be at least {MIN_WINDOW_DIMENSION}, got: {value!r}"
+            f"Config field {field_description} must be at least {MIN_WINDOW_DIMENSION}, "
+            f"got: {value!r}"
         )
     return value
 
 
-def _splitter_sizes(raw: dict) -> Optional[List[int]]:
+def _splitter_sizes(section: dict) -> Optional[List[int]]:
     """Parse the persisted pane heights. This value is written by the app itself,
     but it is still validated: a hand-edited or truncated one would otherwise
     reach QSplitter.setSizes() as garbage."""
-    if "splitter_sizes" not in raw:
+    field_description = "main_window.splitter_sizes"
+    if "splitter_sizes" not in section:
         return None
-    value = raw["splitter_sizes"]
+    value = section["splitter_sizes"]
     if not isinstance(value, list) or len(value) != 2:
         raise ConfigError(
-            f"Config field splitter_sizes must be a list of two integers, got: {value!r}"
+            f"Config field {field_description} must be a list of two integers, got: {value!r}"
         )
     for size in value:
         # bool is a subclass of int, but `true` is not a meaningful pixel count.
         if isinstance(size, bool) or not isinstance(size, int):
-            raise ConfigError(f"Config field splitter_sizes must contain integers, got: {size!r}")
+            raise ConfigError(
+                f"Config field {field_description} must contain integers, got: {size!r}"
+            )
         if size <= 0:
             raise ConfigError(
-                f"Config field splitter_sizes must contain positive sizes, got: {size!r}"
+                f"Config field {field_description} must contain positive sizes, got: {size!r}"
             )
     return list(value)
+
+
+def _section(raw: dict, name: str) -> dict:
+    """Pull out one settings section. An absent section is an empty one -- every
+    key it could hold has a default."""
+    if name not in raw:
+        return {}
+    value = raw[name]
+    if not isinstance(value, dict):
+        raise ConfigError(f"Config field {name} must be an object, got: {value!r}")
+    return value
+
+
+def _main_window_config(raw: dict) -> MainWindowConfig:
+    section = _section(raw, "main_window")
+
+    poll_interval = section.get("poll_interval_seconds", MainWindowConfig.poll_interval_seconds)
+    _validate_positive_number(poll_interval, "main_window.poll_interval_seconds")
+
+    return MainWindowConfig(
+        poll_interval_seconds=poll_interval,
+        width=_window_dimension(section, "width", "main_window.width", MainWindowConfig.width),
+        height=_window_dimension(section, "height", "main_window.height", MainWindowConfig.height),
+        splitter_sizes=_splitter_sizes(section),
+    )
+
+
+def _add_service_window_config(raw: dict) -> AddServiceWindowConfig:
+    section = _section(raw, "add_service_window")
+
+    # 0 disables the dialog's auto-refresh, so this one may be zero.
+    refresh_interval = section.get(
+        "refresh_interval_seconds", AddServiceWindowConfig.refresh_interval_seconds
+    )
+    _validate_non_negative_number(refresh_interval, "add_service_window.refresh_interval_seconds")
+
+    return AddServiceWindowConfig(refresh_interval_seconds=refresh_interval)
 
 
 def load_config(path: str) -> AppConfig:
@@ -109,19 +169,15 @@ def load_config(path: str) -> AppConfig:
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"Could not read config file {path}: {exc}") from exc
 
-    for field in _REQUIRED_TOP_LEVEL_FIELDS:
-        if field not in raw:
-            raise ConfigError(f"Config is missing required field: {field}")
+    # Not named `field`: that is the dataclasses import this module also uses.
+    for required_field in _REQUIRED_TOP_LEVEL_FIELDS:
+        if required_field not in raw:
+            raise ConfigError(f"Config is missing required field: {required_field}")
 
     _validate_positive_number(raw["kill_timeout_seconds"], "kill_timeout_seconds")
-    _validate_positive_number(raw["poll_interval_seconds"], "poll_interval_seconds")
 
     start_timeout = raw.get("start_timeout_seconds", AppConfig.start_timeout_seconds)
     _validate_positive_number(start_timeout, "start_timeout_seconds")
-
-    # 0 disables the dialog's auto-refresh, so this one may be zero.
-    refresh_seconds = raw.get("service_list_refresh_seconds", AppConfig.service_list_refresh_seconds)
-    _validate_non_negative_number(refresh_seconds, "service_list_refresh_seconds")
 
     # An empty list is allowed: services can be removed from the app, and the last
     # removal must not leave behind a config the app refuses to start from.
@@ -159,14 +215,11 @@ def load_config(path: str) -> AppConfig:
 
     return AppConfig(
         kill_timeout_seconds=raw["kill_timeout_seconds"],
-        poll_interval_seconds=raw["poll_interval_seconds"],
         start_timeout_seconds=start_timeout,
         log_file=raw["log_file"],
         services=services,
-        window_width=_window_dimension(raw, "window_width", AppConfig.window_width),
-        window_height=_window_dimension(raw, "window_height", AppConfig.window_height),
-        service_list_refresh_seconds=refresh_seconds,
-        splitter_sizes=_splitter_sizes(raw),
+        main_window=_main_window_config(raw),
+        add_service_window=_add_service_window_config(raw),
     )
 
 
@@ -295,14 +348,22 @@ def update_service_display_name(path: str, name: str, display_name: str) -> bool
     return False
 
 
-def update_config_fields(path: str, fields: dict) -> None:
-    """Set top-level keys in the config file, leaving everything else untouched.
+def update_config_section(path: str, section: str, fields: dict) -> None:
+    """Set keys inside one section of the config file, leaving the rest of the
+    file -- and the section's other keys -- untouched.
 
-    Used for state the app itself owns and writes back, such as the splitter
-    position."""
+    Used for state the app itself owns and writes back, such as the window size
+    and the splitter position. The section is created if it is not there yet: a
+    generated config leaves out what it has no value for."""
     if not fields:
         return
 
     raw = _read_raw_config(path)
-    raw.update(fields)
+    existing = raw.get(section, {})
+    if not isinstance(existing, dict):
+        raise ConfigError(
+            f"Config field {section} must be an object before it can be written to"
+        )
+    existing.update(fields)
+    raw[section] = existing
     _write_json_atomically(path, raw)
