@@ -64,7 +64,11 @@ _WORKER_SHUTDOWN_WAIT_MS = 3000
 # Proportions used for the table/log split when the config has no saved sizes.
 _DEFAULT_SPLIT_RATIO = (3, 1)
 
-_ROW_BUTTON_WIDTH = 32
+# Square, because the buttons are frameless: the hover tint *is* the button as far
+# as the eye is concerned, and a wide flat rectangle around a square glyph reads as
+# a stray highlight rather than as the glyph lighting up. Kept under the 30px row
+# height so the tint never touches the row above or below.
+_ROW_BUTTON_SIZE = 24
 
 # Windows PIDs are well under six digits, and the column is sized to fit that
 # many so the number never has to be elided.
@@ -263,7 +267,7 @@ class MainWindow(QMainWindow):
         """Room for the widest PID Windows hands out, plus the kill button."""
         return (
             self.fontMetrics().horizontalAdvance("0" * _PID_DIGITS)
-            + _ROW_BUTTON_WIDTH
+            + _ROW_BUTTON_SIZE
             + _PID_CELL_PADDING
         )
 
@@ -285,7 +289,7 @@ class MainWindow(QMainWindow):
         button.setObjectName(object_name)
         button.setIcon(self._icon(icon_name))
         button.setToolTip(tooltip)
-        button.setFixedWidth(_ROW_BUTTON_WIDTH)
+        button.setFixedSize(_ROW_BUTTON_SIZE, _ROW_BUTTON_SIZE)
         button.setStyleSheet(ICON_BUTTON_STYLE)
         return button
 

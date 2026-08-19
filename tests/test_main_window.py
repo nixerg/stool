@@ -1956,3 +1956,33 @@ def test_a_wait_that_never_ends_is_still_cleaned_up_when_the_action_finishes(qtb
     # session, since _on_tick keeps re-rendering every service it names.
     assert window._stop_deadlines == {}
     assert window._stop_waits == {}
+
+
+def test_every_row_button_is_square(qtbot):
+    """The buttons are frameless, so their hover tint fills the whole widget. A
+    button wider than it is tall paints that tint as a wide bar around a square
+    glyph, which reads as a stray highlight rather than as the glyph lighting up."""
+    from PySide6.QtWidgets import QPushButton
+    from ui.main_window import MainWindow, _ACTIONS_COL, _PID_COL, _REMOVE_COL
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    buttons = []
+    for column in (_PID_COL, _ACTIONS_COL, _REMOVE_COL):
+        cell = window.table.cellWidget(0, column)
+        buttons.extend(cell.findChildren(QPushButton))
+
+    assert [b.objectName() for b in buttons] == [
+        "kill_button",
+        "stop_button",
+        "start_button",
+        "restart_button",
+        "remove_button",
+    ]
+    for button in buttons:
+        assert button.size().width() == button.size().height(), button.objectName()
+        # A tint taller than the row would bleed into its neighbours.
+        assert button.size().height() <= window.table.rowHeight(0)
