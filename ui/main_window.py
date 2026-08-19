@@ -70,6 +70,12 @@ _DEFAULT_SPLIT_RATIO = (3, 1)
 # height so the tint never touches the row above or below.
 _ROW_BUTTON_SIZE = 24
 
+# Buttons stand this far apart, and the same distance in from the edges of the cell
+# they sit in. The gap is what keeps one button's hover tint from reading as part of
+# its neighbour, so the cell boundary needs it just as much as the space between two
+# buttons does.
+_ROW_BUTTON_GAP = 6
+
 # Windows PIDs are well under six digits, and the column is sized to fit that
 # many so the number never has to be elided.
 _PID_DIGITS = 6
@@ -264,10 +270,12 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
     def _pid_column_width(self) -> int:
-        """Room for the widest PID Windows hands out, plus the kill button."""
+        """Room for the widest PID Windows hands out, plus the kill button and the
+        insets on either side of the pair."""
         return (
             self.fontMetrics().horizontalAdvance("0" * _PID_DIGITS)
             + _ROW_BUTTON_SIZE
+            + 2 * _ROW_BUTTON_GAP
             + _PID_CELL_PADDING
         )
 
@@ -322,7 +330,7 @@ class MainWindow(QMainWindow):
         # an item: the number and the button that acts on it belong together.
         pid_widget = QWidget()
         pid_layout = QHBoxLayout(pid_widget)
-        pid_layout.setContentsMargins(4, 0, 0, 0)
+        pid_layout.setContentsMargins(_ROW_BUTTON_GAP, 0, _ROW_BUTTON_GAP, 0)
         pid_label = QLabel("—")
         pid_label.setObjectName("pid_label")
         pid_layout.addWidget(pid_label)
@@ -336,7 +344,8 @@ class MainWindow(QMainWindow):
 
         actions_widget = QWidget()
         actions_layout = QHBoxLayout(actions_widget)
-        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.setContentsMargins(_ROW_BUTTON_GAP, 0, _ROW_BUTTON_GAP, 0)
+        actions_layout.setSpacing(_ROW_BUTTON_GAP)
 
         for action, tooltip in (("stop", "Stop"), ("start", "Start"), ("restart", "Restart")):
             button = self._icon_button(f"{action}_button", action, tooltip)
@@ -350,7 +359,7 @@ class MainWindow(QMainWindow):
         # exactly the case where removing it is what you want to do.
         remove_widget = QWidget()
         remove_layout = QHBoxLayout(remove_widget)
-        remove_layout.setContentsMargins(0, 0, 0, 0)
+        remove_layout.setContentsMargins(_ROW_BUTTON_GAP, 0, _ROW_BUTTON_GAP, 0)
         remove_button = self._icon_button(
             "remove_button", "remove", "Remove this service from the list"
         )
