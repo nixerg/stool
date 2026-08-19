@@ -2016,3 +2016,240 @@ def test_row_buttons_are_inset_from_the_cell_edges_by_the_gap_between_them(qtbot
     actions = window.table.cellWidget(0, _ACTIONS_COL).findChildren(QPushButton)
     gaps = [b.geometry().left() - a.geometry().right() - 1 for a, b in zip(actions, actions[1:])]
     assert gaps == [_ROW_BUTTON_GAP] * 2
+
+
+# --- status updates land without waiting for the next poll -------------------
+
+class GatedPollController(StubController):
+    """A controller whose polls finish only when the test says so.
+
+    Each poll snapshots `poll_result` when it starts, the way a real one reads
+    the machine at the moment it runs, and delivers that snapshot whenever the
+    gate opens. That gap is where a poll goes stale: the answer on its way back
+    describes the machine as it was before the action the user just took."""
+
+    def __init__(self):
+        super().__init__()
+        self.gate = threading.Event()
+        self.gate.set()
+        self.poll_count = 0
+
+    def poll_all(self, services):
+        snapshot = dict(self.poll_result)
+        self.poll_count += 1
+        self.polled_names = [svc.name for svc in services]
+        self.gate.wait(5)
+        return snapshot
+
+
+class FailingStopController(GatedPollController):
+    def stop_service(self, svc, wait=None):
+        self.stop_calls.append(svc.name)
+        return ActionResult(svc.name, "stop", False, "access denied")
+
+
+def make_quiet_config(services=_DEFAULT_SERVICES):
+    """A config whose poll timer will not fire during a test, so the only polls
+    are the ones the test or the window's own logic asks for."""
+    app_config = make_app_config(services)
+    app_config.main_window.poll_interval_seconds = 60
+    return app_config
+
+
+def running_everywhere():
+    return {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.RUNNING, 5120),
+    }
+
+
+def stopped_everywhere():
+    return {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.STOPPED, None),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.STOPPED, None),
+    }
+
+
+def wait_for_status(qtbot, window, row, text, timeout=2000):
+    qtbot.waitUntil(
+        lambda: window.table.item(row, _STATUS_COL).text() == text, timeout=timeout
+    )
+
+
+def row_action_button(window, row, name):
+    return window.table.cellWidget(row, 3).findChild(object, name)
+
+
+def test_a_successful_stop_shows_stopped_before_any_poll_confirms_it(qtbot):
+    """The status cell is what the user watches to know the stop worked. Waiting
+    a whole poll interval to redraw it reads as the button having done nothing."""
+    from ui.main_window import MainWindow
+
+    controller = GatedPollController()
+    controller.poll_result = running_everywhere()
+    window = MainWindow(make_quiet_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    wait_for_status(qtbot, window, 0, "Running")
+
+    # No poll may finish from here on, so anything that appears is the window's
+    # own doing rather than a fresh reading.
+    controller.gate.clear()
+    row_action_button(window, 0, "stop_button").click()
+
+    wait_for_status(qtbot, window, 0, "Stopped")
+    controller.gate.set()
+
+
+def test_a_successful_stop_clears_the_pid_before_any_poll_confirms_it(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = GatedPollController()
+    controller.poll_result = running_everywhere()
+    window = MainWindow(make_quiet_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    qtbot.waitUntil(lambda: pid_text(window, 0) == "4210", timeout=2000)
+
+    controller.gate.clear()
+    row_action_button(window, 0, "stop_button").click()
+
+    qtbot.waitUntil(lambda: pid_text(window, 0) == "—", timeout=2000)
+    controller.gate.set()
+
+
+def test_a_successful_start_shows_running_before_any_poll_confirms_it(qtbot):
+    from ui.main_window import MainWindow
+
+    controller = GatedPollController()
+    controller.poll_result = stopped_everywhere()
+    window = MainWindow(make_quiet_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    wait_for_status(qtbot, window, 0, "Stopped")
+
+    controller.gate.clear()
+    row_action_button(window, 0, "start_button").click()
+
+    wait_for_status(qtbot, window, 0, "Running")
+    controller.gate.set()
+
+
+def test_a_failed_stop_does_not_claim_the_service_stopped(qtbot):
+    """The optimistic update is the window reporting what the action achieved.
+    An action that achieved nothing has nothing to report, and the last real
+    reading stands until a poll replaces it."""
+    from ui.main_window import MainWindow
+
+    controller = FailingStopController()
+    controller.poll_result = running_everywhere()
+    window = MainWindow(make_quiet_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    wait_for_status(qtbot, window, 0, "Running")
+
+    # Held shut so nothing but the window itself can write to the status cell;
+    # otherwise the poll that follows the action puts Running back regardless and
+    # the test would pass even if the failed stop had claimed Stopped.
+    controller.gate.clear()
+    row_action_button(window, 0, "stop_button").click()
+    qtbot.waitUntil(lambda: controller.stop_calls == ["Spooler"], timeout=2000)
+
+    assert window.table.item(0, _STATUS_COL).text() == "Running"
+    controller.gate.set()
+
+
+def test_a_bulk_stop_shows_every_row_stopped_before_any_poll_confirms_it(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from ui.main_window import MainWindow
+
+    controller = GatedPollController()
+    controller.poll_result = running_everywhere()
+    window = MainWindow(make_quiet_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    wait_for_status(qtbot, window, 0, "Running")
+    wait_for_status(qtbot, window, 1, "Running")
+
+    controller.gate.clear()
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+    )
+    window.stop_all_button.click()
+
+    qtbot.waitUntil(
+        lambda: [window.table.item(row, _STATUS_COL).text() for row in (0, 1)]
+        == ["Stopped", "Stopped"],
+        timeout=2000,
+    )
+    controller.gate.set()
+
+
+def test_a_poll_that_started_before_an_action_is_discarded_when_it_lands(qtbot):
+    """A poll in flight when a stop completes read the service while it was still
+    running. Letting its answer land would put Running back on screen and hold it
+    there until the following poll."""
+    from ui.main_window import MainWindow
+
+    controller = GatedPollController()
+    controller.poll_result = running_everywhere()
+    window = MainWindow(make_quiet_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    wait_for_status(qtbot, window, 0, "Running")
+
+    # Put a poll in flight and hold it there, so it is still unanswered when the
+    # stop finishes. It snapshotted Running.
+    controller.gate.clear()
+    window.refresh_button.click()
+    qtbot.waitUntil(lambda: controller.poll_count == 2, timeout=2000)
+
+    row_action_button(window, 0, "stop_button").click()
+    qtbot.waitUntil(lambda: controller.stop_calls == ["Spooler"], timeout=2000)
+
+    # The machine has moved on; the held poll's answer has not.
+    controller.poll_result = stopped_everywhere()
+    controller.gate.set()
+
+    qtbot.waitUntil(lambda: controller.poll_count == 3, timeout=2000)
+    wait_for_status(qtbot, window, 0, "Stopped")
+
+
+def test_a_poll_requested_while_one_is_in_flight_still_runs(qtbot):
+    """_start_poll cannot start a second worker, so a request arriving while one
+    is running has to be remembered -- otherwise the refresh a finished action
+    asks for is dropped exactly when it matters most."""
+    from ui.main_window import MainWindow
+
+    controller = GatedPollController()
+    controller.poll_result = running_everywhere()
+    window = MainWindow(make_quiet_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    qtbot.waitUntil(lambda: controller.poll_count == 1, timeout=2000)
+
+    controller.gate.clear()
+    window.refresh_button.click()
+    qtbot.waitUntil(lambda: controller.poll_count == 2, timeout=2000)
+    # Asked for while the second one is still held.
+    window.refresh_button.click()
+    controller.gate.set()
+
+    qtbot.waitUntil(lambda: controller.poll_count == 3, timeout=2000)
+
+
+def test_a_poll_started_after_an_action_is_not_discarded(qtbot):
+    """The guard drops polls older than the last action, not polls in general."""
+    from ui.main_window import MainWindow
+
+    controller = GatedPollController()
+    controller.poll_result = running_everywhere()
+    window = MainWindow(make_quiet_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    wait_for_status(qtbot, window, 0, "Running")
+
+    row_action_button(window, 0, "stop_button").click()
+    qtbot.waitUntil(lambda: controller.stop_calls == ["Spooler"], timeout=2000)
+    controller.poll_result = {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.RUNNING, 9999),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.RUNNING, 5120),
+    }
+    window.refresh_button.click()
+
+    # Started after the action, so it is the newest word on the subject and
+    # replaces the optimistic "Stopped" even though it disagrees with it.
+    qtbot.waitUntil(lambda: pid_text(window, 0) == "9999", timeout=2000)
+    assert window.table.item(0, _STATUS_COL).text() == "Running"

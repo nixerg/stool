@@ -9,8 +9,11 @@ next to the PID, and a trash button that removes the service from the list. Drag
 the divider between the table and the log to resize either one; the window
 remembers both its own size and where you left the divider.
 
-Under the table, a readout shows how old the status and PID readings are. Under
-the log, **Clear** empties the view — the log file itself is never touched.
+Under the table, a readout shows how old the status and PID readings are. A row
+updates the moment its action finishes rather than at the next poll, so a stop
+shows as stopped straight away; the poll that follows confirms it.
+
+Under the log, **Clear** empties the view — the log file itself is never touched.
 
 ## Requirements
 
