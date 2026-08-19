@@ -27,7 +27,7 @@ from config import (
     ServiceConfig,
     append_services_to_config,
     remove_service_from_config,
-    update_config_fields,
+    update_config_section,
     update_service_display_name,
 )
 from controller import ActionResult, ServiceController, StopPhase
@@ -36,6 +36,17 @@ from service_manager import ServiceInfo, ServiceStatus
 from ui.add_service_dialog import AddServiceDialog
 from ui.icons import ICON_BUTTON_STYLE, line_icon
 from worker import ActionWorker, PollWorker, StopWaitBridge
+
+# What each action leaves a service in when it succeeds. The row says so at
+# once rather than holding the pre-action status until a poll gets round to
+# confirming it -- a stop whose row still reads Running looks like a stop that
+# did nothing.
+_ACTION_OUTCOMES = {
+    "stop": ServiceStatus.STOPPED,
+    "kill": ServiceStatus.STOPPED,
+    "start": ServiceStatus.RUNNING,
+    "restart": ServiceStatus.RUNNING,
+}
 
 _STATUS_COLORS = {
     ServiceStatus.RUNNING: QColor("green"),
@@ -134,7 +145,7 @@ class MainWindow(QMainWindow):
     ):
         super().__init__(parent)
         self.setWindowTitle("Windows Services Control")
-        self.resize(app_config.window_width, app_config.window_height)
+        self.resize(app_config.main_window.width, app_config.main_window.height)
 
         self._app_config = app_config
         self._config_path = config_path
@@ -150,12 +161,20 @@ class MainWindow(QMainWindow):
         self._stop_deadlines: Dict[str, Tuple[str, float]] = {}
         self._last_status: Dict[str, ServiceStatus] = {}
         self._last_refresh: Optional[float] = None
+        # Bumped every time an action finishes. A poll started under an earlier
+        # epoch read the services before that action landed, so what it brings
+        # back is discarded instead of overwriting what the action achieved.
+        self._action_epoch = 0
+        # Only one poll runs at a time; this remembers a request that arrived
+        # while one was already in flight.
+        self._polling = False
+        self._poll_pending = False
         self._workers: list = []  # keep strong refs so QThreads aren't GC'd mid-run
         self._logger = logging.getLogger("service_control")
 
         self._build_ui()
         self._populate_table()
-        self._restore_splitter_sizes(app_config.splitter_sizes)
+        self._restore_splitter_sizes(app_config.main_window.splitter_sizes)
         # An empty control list has nothing to act on in bulk.
         self._set_bulk_buttons_enabled(True)
 
@@ -163,7 +182,7 @@ class MainWindow(QMainWindow):
 
         self._poll_worker = None
         self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(int(app_config.poll_interval_seconds * 1000))
+        self._poll_timer.setInterval(int(app_config.main_window.poll_interval_seconds * 1000))
         self._poll_timer.timeout.connect(self._start_poll)
         self._poll_timer.start()
 
@@ -423,7 +442,7 @@ class MainWindow(QMainWindow):
         dialog = AddServiceDialog(
             self._controller,
             {svc.name for svc in self._services},
-            self._app_config.service_list_refresh_seconds,
+            self._app_config.add_service_window.refresh_interval_seconds,
             self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -505,11 +524,34 @@ class MainWindow(QMainWindow):
         self.log_view.appendPlainText(line)
 
     def _start_poll(self) -> None:
-        if self._poll_worker is not None and self._poll_worker.isRunning():
+        # Guarded by a flag rather than isRunning(), the way the Add Service
+        # dialog guards its loads: a QThread's reported state lags both ends of
+        # its run.
+        if self._polling:
+            # Remembered rather than dropped: the request a just-finished action
+            # makes is the one that most needs to happen, and it is also the one
+            # most likely to arrive while a poll is still out.
+            self._poll_pending = True
             return
-        self._poll_worker = PollWorker(self._controller, self._services)
-        self._poll_worker.poll_finished.connect(self._on_poll_finished)
-        self._poll_worker.start()
+        self._polling = True
+        self._poll_pending = False
+
+        worker = PollWorker(self._controller, self._services)
+        # Captured now, so the result can be checked against the epoch in force
+        # when the poll began rather than the one in force when it lands.
+        epoch = self._action_epoch
+        worker.poll_finished.connect(
+            lambda results, epoch=epoch: self._on_poll_finished(epoch, results)
+        )
+        self._poll_worker = worker
+        # Also held in _workers: _on_poll_finished may start the next poll and
+        # reassign _poll_worker while this thread is still winding down, and
+        # dropping the last reference to a live QThread aborts the process.
+        self._workers.append(worker)
+        worker.finished.connect(
+            lambda w=worker: self._workers.remove(w) if w in self._workers else None
+        )
+        worker.start()
 
     def _on_tick(self) -> None:
         self._update_refresh_age()
@@ -551,7 +593,49 @@ class MainWindow(QMainWindow):
             item.setText(status.value)
             item.setForeground(_STATUS_COLORS[status])
 
-    def _on_poll_finished(self, results: Dict[str, ServiceInfo]) -> None:
+    def _render_pid(self, row: int, pid: Optional[int]) -> None:
+        label = self._pid_label(row)
+        if label is not None:
+            label.setText(str(pid) if pid else "—")
+
+    def _apply_action_outcome(self, result) -> None:
+        """Put what a successful action achieved on the row straight away.
+
+        A failed action achieved nothing and has nothing to say, so the last real
+        reading stands there until a poll replaces it."""
+        if not isinstance(result, ActionResult) or not result.success:
+            return
+        status = _ACTION_OUTCOMES.get(result.action)
+        if status is None:
+            return
+
+        name = result.service_name
+        self._last_status[name] = status
+        if status is ServiceStatus.STOPPED:
+            # A stopped service has no process. Leaving the old PID on the row
+            # would also leave the kill button armed against one that is gone.
+            self._pids[name] = None
+
+        row = self._row_of(name)
+        if row is None:
+            return
+        self._render_pid(row, self._pids.get(name))
+        self._render_status(row)
+
+    def _on_poll_finished(self, epoch: int, results: Dict[str, ServiceInfo]) -> None:
+        self._polling = False
+        if self._poll_pending:
+            # Started before the staleness check below, so a discarded poll still
+            # gets replaced by a fresh one rather than leaving the row unpolled.
+            self._start_poll()
+
+        if epoch != self._action_epoch:
+            # This poll read the services before the most recent action finished,
+            # so it describes a machine that no longer exists. Letting it land
+            # would put the pre-action status back on screen, and hold it there
+            # until the poll after this one.
+            return
+
         # Measures the age of the data on screen, so the automatic poll resets it
         # too: the number normally sits near zero and climbs only when polling
         # stalls, which is the condition worth seeing.
@@ -565,9 +649,7 @@ class MainWindow(QMainWindow):
             if info is None:
                 continue
             self._pids[svc.name] = info.pid
-            pid_label = self._pid_label(row)
-            if pid_label is not None:
-                pid_label.setText(str(info.pid) if info.pid else "—")
+            self._render_pid(row, info.pid)
             self._last_status[svc.name] = info.status
             self._render_status(row)
 
@@ -693,6 +775,11 @@ class MainWindow(QMainWindow):
         # wait that never reports its end cannot pin the row's status forever.
         self._stop_waits.pop(svc.name, None)
         self._stop_deadlines.pop(svc.name, None)
+        # Any poll still in flight read this service before the action landed.
+        self._action_epoch += 1
+        # After the deadline is cleared, so the outcome is not painted over by a
+        # countdown that has already finished.
+        self._apply_action_outcome(result)
         row = self._row_of(svc.name)
         if row is not None:
             self._set_row_buttons_enabled(row, True)
@@ -766,29 +853,36 @@ class MainWindow(QMainWindow):
         self._busy_services.clear()
         self._stop_waits.clear()
         self._stop_deadlines.clear()
+        self._action_epoch += 1
+        if not isinstance(results, Exception):
+            for result in results:
+                self._apply_action_outcome(result)
         self._set_bulk_buttons_enabled(True)
         self._start_poll()
 
     def _changed_layout_fields(self) -> dict:
         """The window and pane sizes worth writing back, skipping any that would
-        make the config unloadable or that the user never changed."""
+        make the config unloadable or that the user never changed.
+
+        Keys are relative to the `main_window` section, which is where they live."""
+        saved = self._app_config.main_window
         fields = {}
 
         sizes = list(self.splitter.sizes())
         # A window closed before it was ever laid out reports zero-height panes.
         # Persisting that would write a config the app then refuses to load.
         if len(sizes) == 2 and all(size > 0 for size in sizes):
-            if sizes != self._app_config.splitter_sizes:
+            if sizes != saved.splitter_sizes:
                 fields["splitter_sizes"] = sizes
 
         # A maximized window would otherwise save the size of the screen, and
         # reopen filling it without being maximized.
         size = self.normalGeometry().size() if self.isMaximized() or self.isFullScreen() else self.size()
         if size.width() >= MIN_WINDOW_DIMENSION and size.height() >= MIN_WINDOW_DIMENSION:
-            if size.width() != self._app_config.window_width:
-                fields["window_width"] = size.width()
-            if size.height() != self._app_config.window_height:
-                fields["window_height"] = size.height()
+            if size.width() != saved.width:
+                fields["width"] = size.width()
+            if size.height() != saved.height:
+                fields["height"] = size.height()
 
         return fields
 
@@ -799,7 +893,7 @@ class MainWindow(QMainWindow):
         if not fields:
             return
         try:
-            update_config_fields(self._config_path, fields)
+            update_config_section(self._config_path, "main_window", fields)
         except Exception as exc:
             # The user is on their way out; a dialog here would be in the way, and
             # losing a pane position is not worth blocking the close for -- nor is

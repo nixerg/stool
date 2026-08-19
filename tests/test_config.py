@@ -3,12 +3,15 @@ import pytest
 
 from config import (
     append_services_to_config,
+    create_default_config,
     load_config,
     remove_service_from_config,
-    update_config_fields,
+    update_config_section,
     update_service_display_name,
+    AddServiceWindowConfig,
     ConfigError,
     AppConfig,
+    MainWindowConfig,
     ServiceConfig,
 )
 
@@ -22,7 +25,6 @@ def write_config(tmp_path, data):
 def test_load_config_valid(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [
             {"name": "Spooler", "display_name": "Print Spooler"},
@@ -34,7 +36,6 @@ def test_load_config_valid(tmp_path):
 
     assert result == AppConfig(
         kill_timeout_seconds=30,
-        poll_interval_seconds=2,
         log_file="service_control.log",
         services=[
             ServiceConfig(name="Spooler", display_name="Print Spooler", kill_timeout_seconds=None),
@@ -46,7 +47,6 @@ def test_load_config_valid(tmp_path):
 def test_load_config_display_name_defaults_to_name(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler"}],
     })
@@ -71,7 +71,6 @@ def test_load_config_invalid_json(tmp_path):
 
 def test_load_config_missing_required_top_level_field(tmp_path):
     path = write_config(tmp_path, {
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler"}],
     })
@@ -85,7 +84,6 @@ def test_load_config_allows_empty_services_list(tmp_path):
     service and add new ones from the app, so it must survive a round trip."""
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [],
     })
@@ -96,7 +94,6 @@ def test_load_config_allows_empty_services_list(tmp_path):
 def test_load_config_rejects_services_that_is_not_a_list(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": {"name": "Spooler"},
     })
@@ -109,7 +106,6 @@ def test_load_config_rejects_services_that_is_not_a_list(tmp_path):
 def test_load_config_rejects_non_numeric_kill_timeout(tmp_path, bad_value):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": bad_value,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler"}],
     })
@@ -122,7 +118,6 @@ def test_load_config_rejects_non_numeric_kill_timeout(tmp_path, bad_value):
 def test_load_config_rejects_non_positive_kill_timeout(tmp_path, bad_value):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": bad_value,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler"}],
     })
@@ -131,23 +126,9 @@ def test_load_config_rejects_non_positive_kill_timeout(tmp_path, bad_value):
         load_config(path)
 
 
-@pytest.mark.parametrize("bad_value", ["fast", 0, -1])
-def test_load_config_rejects_bad_poll_interval(tmp_path, bad_value):
-    path = write_config(tmp_path, {
-        "kill_timeout_seconds": 30,
-        "poll_interval_seconds": bad_value,
-        "log_file": "service_control.log",
-        "services": [{"name": "Spooler"}],
-    })
-
-    with pytest.raises(ConfigError, match="poll_interval_seconds"):
-        load_config(path)
-
-
 def test_load_config_accepts_float_timeouts(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 2.5,
-        "poll_interval_seconds": 0.5,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler", "kill_timeout_seconds": 1.5}],
     })
@@ -155,7 +136,6 @@ def test_load_config_accepts_float_timeouts(tmp_path):
     result = load_config(path)
 
     assert result.kill_timeout_seconds == 2.5
-    assert result.poll_interval_seconds == 0.5
     assert result.services[0].kill_timeout_seconds == 1.5
 
 
@@ -164,7 +144,6 @@ def test_load_config_defaults_the_start_timeout_when_it_is_absent(tmp_path):
     written without it must still load."""
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler"}],
     })
@@ -178,7 +157,6 @@ def test_load_config_defaults_the_start_timeout_when_it_is_absent(tmp_path):
 def test_load_config_reads_the_start_timeout_and_its_per_service_override(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "start_timeout_seconds": 60,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler", "start_timeout_seconds": 120}],
@@ -194,7 +172,6 @@ def test_load_config_reads_the_start_timeout_and_its_per_service_override(tmp_pa
 def test_load_config_rejects_bad_start_timeout(tmp_path, bad_value):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "start_timeout_seconds": bad_value,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler"}],
@@ -208,7 +185,6 @@ def test_load_config_rejects_bad_start_timeout(tmp_path, bad_value):
 def test_load_config_rejects_bad_per_service_start_timeout(tmp_path, bad_value):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler", "start_timeout_seconds": bad_value}],
     })
@@ -221,7 +197,6 @@ def test_load_config_rejects_bad_per_service_start_timeout(tmp_path, bad_value):
 def test_load_config_rejects_bad_per_service_kill_timeout(tmp_path, bad_value):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler", "kill_timeout_seconds": bad_value}],
     })
@@ -236,7 +211,6 @@ def test_load_config_rejects_a_service_entry_that_is_not_an_object(tmp_path, bad
     typo in the config takes the app down instead of naming the offending entry."""
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [bad_entry],
     })
@@ -252,7 +226,6 @@ def test_load_config_reports_an_unreadable_encoding_as_a_config_error(tmp_path):
     path.write_text(
         json.dumps({
             "kill_timeout_seconds": 30,
-            "poll_interval_seconds": 2,
             "log_file": "service_control.log",
             "services": [],
         }),
@@ -266,7 +239,6 @@ def test_load_config_reports_an_unreadable_encoding_as_a_config_error(tmp_path):
 def test_load_config_rejects_duplicate_service_names(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [
             {"name": "Spooler"},
@@ -279,53 +251,9 @@ def test_load_config_rejects_duplicate_service_names(tmp_path):
         load_config(path)
 
 
-def test_load_config_window_size(tmp_path):
-    path = write_config(tmp_path, {
-        "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
-        "log_file": "service_control.log",
-        "window_width": 1400,
-        "window_height": 900,
-        "services": [{"name": "Spooler"}],
-    })
-
-    result = load_config(path)
-
-    assert (result.window_width, result.window_height) == (1400, 900)
-
-
-def test_load_config_window_size_defaults_when_absent(tmp_path):
-    path = write_config(tmp_path, {
-        "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
-        "log_file": "service_control.log",
-        "services": [{"name": "Spooler"}],
-    })
-
-    result = load_config(path)
-
-    assert (result.window_width, result.window_height) == (1100, 750)
-
-
-@pytest.mark.parametrize("field", ["window_width", "window_height"])
-@pytest.mark.parametrize("bad_value", ["800", 800.5, True, None, 0, -1, 399])
-def test_load_config_rejects_bad_window_size(tmp_path, field, bad_value):
-    path = write_config(tmp_path, {
-        "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
-        "log_file": "service_control.log",
-        field: bad_value,
-        "services": [{"name": "Spooler"}],
-    })
-
-    with pytest.raises(ConfigError, match=field):
-        load_config(path)
-
-
 def test_load_config_service_missing_name(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"display_name": "No Name Here"}],
     })
@@ -334,65 +262,9 @@ def test_load_config_service_missing_name(tmp_path):
         load_config(path)
 
 
-def test_load_config_service_list_refresh_seconds(tmp_path):
-    path = write_config(tmp_path, {
-        "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
-        "log_file": "service_control.log",
-        "service_list_refresh_seconds": 25,
-        "services": [{"name": "Spooler"}],
-    })
-
-    result = load_config(path)
-
-    assert result.service_list_refresh_seconds == 25
-
-
-def test_load_config_service_list_refresh_defaults_to_10(tmp_path):
-    path = write_config(tmp_path, {
-        "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
-        "log_file": "service_control.log",
-        "services": [{"name": "Spooler"}],
-    })
-
-    result = load_config(path)
-
-    assert result.service_list_refresh_seconds == 10
-
-
-def test_load_config_service_list_refresh_zero_disables(tmp_path):
-    path = write_config(tmp_path, {
-        "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
-        "log_file": "service_control.log",
-        "service_list_refresh_seconds": 0,
-        "services": [{"name": "Spooler"}],
-    })
-
-    result = load_config(path)
-
-    assert result.service_list_refresh_seconds == 0
-
-
-@pytest.mark.parametrize("bad_value", ["10", None, True, [10], -1])
-def test_load_config_rejects_bad_service_list_refresh(tmp_path, bad_value):
-    path = write_config(tmp_path, {
-        "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
-        "log_file": "service_control.log",
-        "service_list_refresh_seconds": bad_value,
-        "services": [{"name": "Spooler"}],
-    })
-
-    with pytest.raises(ConfigError, match="service_list_refresh_seconds"):
-        load_config(path)
-
-
 def test_append_services_adds_entries_to_services_array(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler", "display_name": "Print Spooler"}],
     })
@@ -409,7 +281,6 @@ def test_append_services_adds_entries_to_services_array(tmp_path):
 def test_append_services_preserves_unknown_top_level_keys(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "some_future_key": {"nested": [1, 2]},
         "services": [{"name": "Spooler"}],
@@ -425,7 +296,6 @@ def test_append_services_preserves_unknown_top_level_keys(tmp_path):
 def test_append_services_skips_names_already_present(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler", "display_name": "Print Spooler"}],
     })
@@ -443,7 +313,6 @@ def test_append_services_skips_names_already_present(tmp_path):
 def test_append_services_writes_a_config_that_loads_back(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler"}],
     })
@@ -457,7 +326,6 @@ def test_append_services_writes_a_config_that_loads_back(tmp_path):
 def test_append_services_includes_per_service_kill_timeout(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler"}],
     })
@@ -473,7 +341,6 @@ def test_append_services_includes_per_service_kill_timeout(tmp_path):
 def test_append_services_leaves_original_intact_when_write_fails(tmp_path, monkeypatch):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler"}],
     })
@@ -496,7 +363,6 @@ def test_append_services_leaves_original_intact_when_write_fails(tmp_path, monke
 def test_append_services_with_empty_list_is_a_noop(tmp_path):
     path = write_config(tmp_path, {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler"}],
     })
@@ -520,40 +386,11 @@ def test_append_services_reports_missing_file(tmp_path):
 def base_config(**overrides):
     data = {
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": "service_control.log",
         "services": [{"name": "Spooler"}],
     }
     data.update(overrides)
     return data
-
-
-def test_splitter_sizes_defaults_to_none(tmp_path):
-    path = write_config(tmp_path, base_config())
-
-    assert load_config(path).splitter_sizes is None
-
-
-def test_splitter_sizes_loaded_when_present(tmp_path):
-    path = write_config(tmp_path, base_config(splitter_sizes=[520, 180]))
-
-    assert load_config(path).splitter_sizes == [520, 180]
-
-
-@pytest.mark.parametrize("bad_value", [
-    "520,180",          # not a list
-    [520],              # too few
-    [520, 180, 10],     # too many
-    [520, "180"],       # not all integers
-    [520, True],        # bool is an int subclass but not a pixel count
-    [520, 0],           # a zero-height pane is not a usable split
-    [520, -10],
-])
-def test_splitter_sizes_rejects_malformed_values(tmp_path, bad_value):
-    path = write_config(tmp_path, base_config(splitter_sizes=bad_value))
-
-    with pytest.raises(ConfigError, match="splitter_sizes"):
-        load_config(path)
 
 
 # --- remove_service_from_config ---------------------------------------------
@@ -620,56 +457,13 @@ def test_remove_service_reports_services_not_a_list(tmp_path):
         remove_service_from_config(path, "Spooler")
 
 
-# --- update_config_fields ---------------------------------------------------
-
-
-def test_update_config_fields_sets_a_new_key(tmp_path):
-    path = write_config(tmp_path, base_config())
-
-    update_config_fields(path, {"splitter_sizes": [400, 200]})
-
-    assert json.loads(open(path, encoding="utf-8").read())["splitter_sizes"] == [400, 200]
-
-
-def test_update_config_fields_overwrites_an_existing_key(tmp_path):
-    path = write_config(tmp_path, base_config(splitter_sizes=[1, 2]))
-
-    update_config_fields(path, {"splitter_sizes": [400, 200]})
-
-    assert load_config(path).splitter_sizes == [400, 200]
-
-
-def test_update_config_fields_leaves_other_keys_alone(tmp_path):
-    path = write_config(tmp_path, base_config(some_future_key="keep me"))
-
-    update_config_fields(path, {"splitter_sizes": [400, 200]})
-
-    raw = json.loads(open(path, encoding="utf-8").read())
-    assert raw["some_future_key"] == "keep me"
-    assert [e["name"] for e in raw["services"]] == ["Spooler"]
-
-
-def test_update_config_fields_with_nothing_to_write_is_a_noop(tmp_path):
-    path = write_config(tmp_path, base_config())
-    before = open(path, encoding="utf-8").read()
-
-    update_config_fields(path, {})
-
-    assert open(path, encoding="utf-8").read() == before
-
-
-def test_update_config_fields_reports_missing_file(tmp_path):
-    with pytest.raises(ConfigError, match="not found"):
-        update_config_fields(str(tmp_path / "nope.json"), {"splitter_sizes": [1, 2]})
-
-
 def test_config_writes_keep_unix_line_endings(tmp_path):
     """The app rewrites the config on every close to save the splitter position.
     Letting the platform translate to CRLF would rewrite every line each time."""
     path = tmp_path / "config.json"
     path.write_text(json.dumps(base_config(), indent=2) + "\n", newline="\n")
 
-    update_config_fields(str(path), {"splitter_sizes": [400, 200]})
+    update_config_section(str(path), "main_window", {"splitter_sizes": [400, 200]})
 
     assert b"\r\n" not in path.read_bytes()
 
@@ -747,3 +541,268 @@ def test_removing_a_service_keeps_unix_line_endings(tmp_path):
     remove_service_from_config(str(path), "Spooler")
 
     assert b"\r\n" not in path.read_bytes()
+
+
+# -- nested main_window / add_service_window sections --
+
+def _minimal(**extra):
+    """A config with only the required top-level fields, plus whatever the test
+    is actually about."""
+    return {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [{"name": "Spooler"}],
+        **extra,
+    }
+
+
+def test_load_config_reads_the_main_window_section(tmp_path):
+    path = write_config(tmp_path, _minimal(main_window={
+        "poll_interval_seconds": 5,
+        "width": 1400,
+        "height": 900,
+        "splitter_sizes": [300, 200],
+    }))
+
+    result = load_config(path)
+
+    assert result.main_window == MainWindowConfig(
+        poll_interval_seconds=5, width=1400, height=900, splitter_sizes=[300, 200]
+    )
+
+
+def test_load_config_defaults_the_main_window_section_when_absent(tmp_path):
+    path = write_config(tmp_path, _minimal())
+
+    result = load_config(path)
+
+    assert result.main_window == MainWindowConfig()
+    assert (result.main_window.poll_interval_seconds, result.main_window.width) == (2, 1100)
+    assert result.main_window.splitter_sizes is None
+
+
+def test_load_config_defaults_main_window_keys_the_section_omits(tmp_path):
+    path = write_config(tmp_path, _minimal(main_window={"width": 1400}))
+
+    result = load_config(path)
+
+    assert result.main_window == MainWindowConfig(width=1400)
+
+
+def test_load_config_reads_the_add_service_window_section(tmp_path):
+    path = write_config(tmp_path, _minimal(add_service_window={"refresh_interval_seconds": 25}))
+
+    result = load_config(path)
+
+    assert result.add_service_window == AddServiceWindowConfig(refresh_interval_seconds=25)
+
+
+def test_load_config_defaults_the_add_service_window_section_when_absent(tmp_path):
+    path = write_config(tmp_path, _minimal())
+
+    result = load_config(path)
+
+    assert result.add_service_window.refresh_interval_seconds == 10
+
+
+def test_load_config_accepts_a_zero_add_service_refresh_interval(tmp_path):
+    """0 is how auto-refresh is switched off, so it is not rejected as non-positive."""
+    path = write_config(tmp_path, _minimal(add_service_window={"refresh_interval_seconds": 0}))
+
+    result = load_config(path)
+
+    assert result.add_service_window.refresh_interval_seconds == 0
+
+
+@pytest.mark.parametrize("section", ["main_window", "add_service_window"])
+@pytest.mark.parametrize("bad_value", ["nope", 3, [1, 2], None, True])
+def test_load_config_rejects_a_section_that_is_not_an_object(tmp_path, section, bad_value):
+    path = write_config(tmp_path, _minimal(**{section: bad_value}))
+
+    with pytest.raises(ConfigError, match=section):
+        load_config(path)
+
+
+@pytest.mark.parametrize("bad_value", ["fast", 0, -1, True, None])
+def test_load_config_rejects_a_bad_nested_poll_interval(tmp_path, bad_value):
+    path = write_config(tmp_path, _minimal(main_window={"poll_interval_seconds": bad_value}))
+
+    with pytest.raises(ConfigError, match=r"main_window\.poll_interval_seconds"):
+        load_config(path)
+
+
+@pytest.mark.parametrize("field", ["width", "height"])
+@pytest.mark.parametrize("bad_value", ["800", 800.5, True, None, 0, -1, 399])
+def test_load_config_rejects_a_bad_nested_window_size(tmp_path, field, bad_value):
+    path = write_config(tmp_path, _minimal(main_window={field: bad_value}))
+
+    with pytest.raises(ConfigError, match=rf"main_window\.{field}"):
+        load_config(path)
+
+
+@pytest.mark.parametrize("bad_value", ["10", None, True, [10], -1])
+def test_load_config_rejects_a_bad_nested_refresh_interval(tmp_path, bad_value):
+    path = write_config(
+        tmp_path, _minimal(add_service_window={"refresh_interval_seconds": bad_value})
+    )
+
+    with pytest.raises(ConfigError, match=r"add_service_window\.refresh_interval_seconds"):
+        load_config(path)
+
+
+@pytest.mark.parametrize("bad_value", [[100], [100, 200, 300], "100,200", [0, 200], [100, -1],
+                                       [100.5, 200], [True, 200], {"a": 1}])
+def test_load_config_rejects_bad_nested_splitter_sizes(tmp_path, bad_value):
+    path = write_config(tmp_path, _minimal(main_window={"splitter_sizes": bad_value}))
+
+    with pytest.raises(ConfigError, match=r"main_window\.splitter_sizes"):
+        load_config(path)
+
+
+def test_load_config_no_longer_requires_a_poll_interval(tmp_path):
+    """poll_interval_seconds moved into an optional section, so a config without
+    one is valid and takes the default rather than being rejected."""
+    path = write_config(tmp_path, _minimal())
+
+    result = load_config(path)
+
+    assert result.main_window.poll_interval_seconds == 2
+
+
+def test_load_config_ignores_the_old_flat_window_and_poll_keys(tmp_path):
+    """The nested format is a hard cut: the pre-nesting keys are not read, and a
+    config still carrying them loads with the defaults rather than their values."""
+    path = write_config(tmp_path, _minimal(
+        poll_interval_seconds=99,
+        window_width=1600,
+        window_height=1000,
+        service_list_refresh_seconds=99,
+        splitter_sizes=[111, 222],
+    ))
+
+    result = load_config(path)
+
+    assert result.main_window == MainWindowConfig()
+    assert result.add_service_window == AddServiceWindowConfig()
+
+
+# -- update_config_section --
+
+def test_update_config_section_writes_into_an_existing_section(tmp_path):
+    path = write_config(tmp_path, _minimal(main_window={"width": 1400, "height": 900}))
+
+    update_config_section(path, "main_window", {"height": 950})
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert raw["main_window"] == {"width": 1400, "height": 950}
+
+
+def test_update_config_section_creates_a_section_that_is_not_there_yet(tmp_path):
+    path = write_config(tmp_path, _minimal())
+
+    update_config_section(path, "main_window", {"splitter_sizes": [300, 200]})
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert raw["main_window"] == {"splitter_sizes": [300, 200]}
+
+
+def test_update_config_section_leaves_the_rest_of_the_file_alone(tmp_path):
+    path = write_config(tmp_path, _minimal(
+        add_service_window={"refresh_interval_seconds": 25}, unknown_key="kept"
+    ))
+
+    update_config_section(path, "main_window", {"width": 1400})
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert raw["add_service_window"] == {"refresh_interval_seconds": 25}
+    assert raw["unknown_key"] == "kept"
+    assert raw["services"] == [{"name": "Spooler"}]
+
+
+def test_update_config_section_with_nothing_to_write_is_a_noop(tmp_path):
+    path = write_config(tmp_path, _minimal())
+    before = open(path, encoding="utf-8").read()
+
+    update_config_section(path, "main_window", {})
+
+    assert open(path, encoding="utf-8").read() == before
+
+
+def test_update_config_section_reports_a_missing_file(tmp_path):
+    with pytest.raises(ConfigError, match="not found"):
+        update_config_section(str(tmp_path / "nope.json"), "main_window", {"width": 1400})
+
+
+def test_update_config_section_rejects_a_section_that_is_not_an_object(tmp_path):
+    path = write_config(tmp_path, _minimal(main_window="nope"))
+
+    with pytest.raises(ConfigError, match="main_window"):
+        update_config_section(path, "main_window", {"width": 1400})
+
+
+# -- create_default_config --
+
+def test_create_default_config_writes_a_file_that_loads(tmp_path):
+    """The whole point is to get the app started, so whatever it writes has to
+    survive the loader it was written for."""
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    assert load_config(path) == AppConfig(
+        kill_timeout_seconds=30,
+        log_file="service_control.log",
+        services=[],
+        main_window=MainWindowConfig(),
+        add_service_window=AddServiceWindowConfig(),
+    )
+
+
+def test_create_default_config_starts_with_no_services(tmp_path):
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    assert json.loads(open(path, encoding="utf-8").read())["services"] == []
+
+
+def test_create_default_config_spells_out_the_settings_it_defaults(tmp_path):
+    """A generated config is also how the settings are discovered, so the knobs
+    are written out at their defaults rather than left implicit."""
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert raw["main_window"] == {"poll_interval_seconds": 2, "width": 1100, "height": 750}
+    assert raw["add_service_window"] == {"refresh_interval_seconds": 10}
+
+
+def test_create_default_config_omits_the_splitter_position(tmp_path):
+    """That one is the app's own state rather than a setting, and the window
+    writes it the first time it closes."""
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert "splitter_sizes" not in raw["main_window"]
+
+
+def test_create_default_config_refuses_to_overwrite(tmp_path):
+    """It exists to bootstrap a missing file. Replacing a config someone already
+    has is the one thing it must never do."""
+    path = write_config(tmp_path, _minimal())
+    before = open(path, encoding="utf-8").read()
+
+    with pytest.raises(ConfigError, match="already exists"):
+        create_default_config(path)
+
+    assert open(path, encoding="utf-8").read() == before
+
+
+def test_create_default_config_reports_a_directory_it_cannot_write_to(tmp_path):
+    path = str(tmp_path / "no_such_directory" / "config.json")
+
+    with pytest.raises(ConfigError, match="Could not write config file"):
+        create_default_config(path)

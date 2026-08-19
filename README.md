@@ -9,8 +9,11 @@ next to the PID, and a trash button that removes the service from the list. Drag
 the divider between the table and the log to resize either one; the window
 remembers both its own size and where you left the divider.
 
-Under the table, a readout shows how old the status and PID readings are. Under
-the log, **Clear** empties the view — the log file itself is never touched.
+Under the table, a readout shows how old the status and PID readings are. A row
+updates the moment its action finishes rather than at the next poll, so a stop
+shows as stopped straight away; the poll that follows confirms it.
+
+Under the log, **Clear** empties the view — the log file itself is never touched.
 
 ## Requirements
 
@@ -25,30 +28,69 @@ pip install -r requirements.txt
 
 ## Configure
 
-Edit `config.json` to list the services you want to control. See the
-`services` array: `name` is the actual Windows service name, `display_name`
-is optional. `kill_timeout_seconds` and `poll_interval_seconds` are in
-seconds; `kill_timeout_seconds` can be overridden per-service.
+Edit `config.json` to list the services you want to control. Settings that
+belong to a particular window live in that window's own section, so the two
+intervals — how often the table re-reads status, and how often the Add Service
+dialog re-scans the machine — cannot be mistaken for each other:
+
+```json
+{
+  "kill_timeout_seconds": 30,
+  "log_file": "service_control.log",
+  "main_window": {
+    "poll_interval_seconds": 2,
+    "width": 1108,
+    "height": 754,
+    "splitter_sizes": [375, 356]
+  },
+  "add_service_window": {
+    "refresh_interval_seconds": 10
+  },
+  "services": [
+    { "name": "Spooler", "display_name": "Print Spooler" }
+  ]
+}
+```
+
+Start the app without a `config.json` and it writes one of these for you, with
+an empty `services` array — add services from the app rather than by hand.
+
+### Top level
+
+`services` lists what you control: `name` is the actual Windows service name,
+`display_name` is optional. `kill_timeout_seconds` is in seconds and can be
+overridden per-service.
 
 `start_timeout_seconds` is how long a start may take to show as running before
 the app calls it failed. Optional, defaults to 30, and overridable per-service —
 a service that is simply slow to come up would otherwise be reported as a failed
 start, and would count against the summary line a **Start All** writes to the log.
 
-`window_width` and `window_height` set the window size at startup (pixels,
-integers, minimum 400 each). Both are optional and default to 1100x750. The app
-writes them back when you close the window, so it reopens the size you left it —
-delete them to go back to the default. A maximized window saves the size it
-would restore to rather than the size of the screen.
+### `main_window`
 
-`service_list_refresh_seconds` is how often the Add Service dialog re-scans the
-machine for installed services. Optional, defaults to 10; set it to 0 to turn
-auto-refresh off and refresh only on demand.
+Optional, as is every key in it.
+
+`poll_interval_seconds` is how often the table re-reads each service's status
+and PID. Defaults to 2.
+
+`width` and `height` set the window size at startup (pixels, integers, minimum
+400 each). They default to 1100x750. The app writes them back when you close the
+window, so it reopens the size you left it — delete them to go back to the
+default. A maximized window saves the size it would restore to rather than the
+size of the screen.
 
 `splitter_sizes` holds the heights of the table pane and the log pane. The app
 writes it when you close the window, so you don't normally set it by hand; delete
 it to go back to the default proportions. It is saved in the same write as the
 window size, and nothing is written at all if you did not resize anything.
+
+### `add_service_window`
+
+Optional, as is every key in it.
+
+`refresh_interval_seconds` is how often the Add Service dialog re-scans the
+machine for installed services. Defaults to 10; set it to 0 to turn auto-refresh
+off and refresh only on demand.
 
 ## Adding services from the app
 
@@ -121,7 +163,9 @@ The app self-elevates via a UAC prompt on startup if not already running as
 administrator, since controlling services requires admin rights.
 
 Use `--config <path>` to point at a config file other than `config.json` in
-the current directory.
+the current directory. A path you name has to exist — the app reports it as
+missing rather than creating it, so a typo does not quietly become a fresh
+empty config. Only the default path is created for you when it is not there.
 
 ## ⚠️ Force-kill safety
 

@@ -11,16 +11,10 @@ def write_config(tmp_path, log_file):
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps({
         "kill_timeout_seconds": 30,
-        "poll_interval_seconds": 2,
         "log_file": log_file,
         "services": [{"name": "Spooler"}],
     }))
     return config_path
-
-
-def test_parse_args_default_config_path():
-    args = parse_args([])
-    assert args.config == "config.json"
 
 
 def test_parse_args_custom_config_path():
@@ -274,14 +268,6 @@ def test_default_config_path_sits_next_to_the_exe_when_frozen(monkeypatch, tmp_p
     assert default_config_path() == str(tmp_path / "config.json")
 
 
-def test_parse_args_uses_the_frozen_default(monkeypatch, tmp_path):
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    exe = tmp_path / "ServiceControl.exe"
-    monkeypatch.setattr(sys, "executable", str(exe))
-
-    assert parse_args([]).config == str(tmp_path / "config.json")
-
-
 def test_explicit_config_flag_still_wins_when_frozen(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "ServiceControl.exe"))
@@ -353,3 +339,166 @@ def test_relaunch_when_frozen_with_no_arguments(monkeypatch, tmp_path):
     relaunch_as_admin()
 
     assert calls[0]["params"] == ""
+
+
+# --- starting without a config ----------------------------------------------
+
+
+def capture_message_boxes(monkeypatch):
+    """Stand in for QMessageBox. Without this a config error reaches the real
+    one, which aborts the process outright when there is no QApplication."""
+    shown = []
+    monkeypatch.setattr("main.QMessageBox", types.SimpleNamespace(
+        critical=lambda parent, title, text: shown.append((title, text))
+    ))
+    return shown
+
+
+def test_main_writes_a_default_config_when_the_default_path_is_missing(monkeypatch, tmp_path):
+    """Nothing to read from is not a reason to refuse to open. The app writes a
+    starting point and comes up with an empty list."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    capture_message_boxes(monkeypatch)
+    built = {}
+
+    class RecordingWindow(FakeWindow):
+        def __init__(self, app_config, controller, log_emitter, config_path):
+            built["app_config"] = app_config
+
+        def show(self):
+            pass
+
+    monkeypatch.setattr("main.MainWindow", RecordingWindow)
+
+    exit_code = main([])
+
+    assert exit_code == 0
+    assert (tmp_path / "config.json").is_file()
+    assert built["app_config"].services == []
+
+
+def test_a_config_written_at_startup_is_the_one_the_window_is_given(monkeypatch, tmp_path):
+    """The window writes services back to the file it was started from, so the
+    generated one has to be that file."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    capture_message_boxes(monkeypatch)
+    built = {}
+
+    class RecordingWindow(FakeWindow):
+        def __init__(self, app_config, controller, log_emitter, config_path):
+            built["config_path"] = config_path
+
+        def show(self):
+            pass
+
+    monkeypatch.setattr("main.MainWindow", RecordingWindow)
+
+    main([])
+
+    from config import append_services_to_config, ServiceConfig
+    append_services_to_config(
+        built["config_path"], [ServiceConfig(name="Spooler", display_name="Print Spooler")]
+    )
+    raw = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert [e["name"] for e in raw["services"]] == ["Spooler"]
+
+
+def test_main_does_not_touch_a_default_config_that_is_already_there(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    monkeypatch.setattr("main.MainWindow", FakeWindow)
+    capture_message_boxes(monkeypatch)
+    write_config(tmp_path, str(tmp_path / "app.log"))
+    before = (tmp_path / "config.json").read_text(encoding="utf-8")
+
+    exit_code = main([])
+
+    assert exit_code == 0
+    assert (tmp_path / "config.json").read_text(encoding="utf-8") == before
+
+
+def test_main_still_refuses_an_explicit_config_path_that_is_missing(monkeypatch, tmp_path):
+    """--config names a specific file. Creating it instead would turn a typo into
+    a fresh empty config and lose the one that was meant."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    monkeypatch.setattr("main.MainWindow", FakeWindow)
+    shown = capture_message_boxes(monkeypatch)
+    missing = tmp_path / "typo.json"
+
+    exit_code = main(["--config", str(missing)])
+
+    assert exit_code == 1
+    assert missing.exists() is False
+    assert "not found" in shown[0][1]
+
+
+def test_main_reports_a_default_config_it_could_not_write(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    monkeypatch.setattr("main.MainWindow", FakeWindow)
+    shown = capture_message_boxes(monkeypatch)
+
+    from config import ConfigError
+
+    def boom(path):
+        raise ConfigError("config.json is read-only")
+
+    monkeypatch.setattr("main.create_default_config", boom)
+
+    exit_code = main([])
+
+    assert exit_code == 1
+    assert shown[0] == ("Configuration Error", "config.json is read-only")
+
+
+def test_parse_args_leaves_the_config_path_unset_when_it_is_not_given(monkeypatch):
+    """main resolves the default itself, because it also has to know whether the
+    path was named -- only an unnamed one is created when it is missing."""
+    assert parse_args([]).config is None
+
+
+def test_main_falls_back_to_the_default_config_path(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    write_config(tmp_path, str(tmp_path / "app.log"))
+    built = {}
+
+    class RecordingWindow(FakeWindow):
+        def __init__(self, app_config, controller, log_emitter, config_path):
+            built["config_path"] = config_path
+
+        def show(self):
+            pass
+
+    monkeypatch.setattr("main.MainWindow", RecordingWindow)
+
+    main([])
+
+    assert built["config_path"] == "config.json"
+
+
+def test_main_resolves_the_frozen_default_before_creating_it(monkeypatch, tmp_path):
+    """A frozen app's default sits next to the exe, not in whatever directory the
+    shortcut happened to start it from."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "ServiceControl.exe"))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    monkeypatch.setattr("main.MainWindow", FakeWindow)
+    capture_message_boxes(monkeypatch)
+
+    exit_code = main([])
+
+    assert exit_code == 0
+    assert (tmp_path / "config.json").is_file()
