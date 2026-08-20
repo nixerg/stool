@@ -1,14 +1,15 @@
+import json
 import os
 
 import pytest
 
 QT_AVAILABLE = True
 try:
-    from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+    from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 except Exception:
     QT_AVAILABLE = False
 
-from config import ProcessConfig
+from config import ProcessConfig, load_config
 from process_manager import ProcessInfo, normalized_path
 
 
@@ -199,3 +200,135 @@ def test_tracked_returns_the_config_list(tmp_path):
     panel = make_panel(tmp_path)
 
     assert [p.path for p in panel.tracked()] == [WORKER]
+
+
+def write_config_file(tmp_path, processes):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": processes,
+    }))
+    return str(path)
+
+
+def make_panel_with_config(tmp_path, processes=None):
+    from ui.process_panel import ProcessPanel
+
+    if processes is None:
+        processes = [ProcessConfig(path=WORKER, display_name="Sim Worker")]
+    config_path = write_config_file(
+        tmp_path, [{"path": p.path, "display_name": p.display_name} for p in processes]
+    )
+    controller = StubController()
+    panel = ProcessPanel(controller, list(processes), config_path, 0)
+    return panel, controller, config_path
+
+
+def test_rename_writes_display_name_and_relabels_the_group(tmp_path, monkeypatch):
+    panel, _, config_path = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+
+    panel.table.item(0, _NAME_COL).setText("Renamed")
+
+    assert load_config(config_path).processes[0].display_name == "Renamed"
+    assert row_texts(panel, 0)[0] == "Renamed"
+    assert row_texts(panel, 1)[0] == ""
+
+
+def test_rename_to_empty_reverts(tmp_path):
+    panel, _, config_path = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+
+    panel.table.item(0, _NAME_COL).setText("   ")
+
+    assert row_texts(panel, 0)[0] == "Sim Worker"
+    assert load_config(config_path).processes[0].display_name == "Sim Worker"
+
+
+def test_remove_drops_the_whole_group_and_the_config_entry(tmp_path, monkeypatch):
+    panel, _, config_path = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+    )
+    fired = []
+    panel.changed.connect(lambda: fired.append(True))
+
+    panel._on_remove_clicked(WORKER_KEY)
+
+    assert panel.table.rowCount() == 0
+    assert load_config(config_path).processes == []
+    assert fired == [True]
+
+
+def test_remove_declined_changes_nothing(tmp_path, monkeypatch):
+    panel, _, config_path = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+
+    panel._on_remove_clicked(WORKER_KEY)
+
+    assert panel.table.rowCount() == 1
+    assert len(load_config(config_path).processes) == 1
+
+
+def test_kill_confirms_then_kills(tmp_path, monkeypatch):
+    panel, controller, _ = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+
+    panel._on_kill_clicked((WORKER_KEY, 4812))
+    for worker in list(panel._workers):
+        worker.wait(3000)
+
+    assert controller.killed == [(4812, "Sim Worker")]
+
+
+def test_kill_declined_kills_nothing(tmp_path, monkeypatch):
+    panel, controller, _ = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+
+    panel._on_kill_clicked((WORKER_KEY, 4812))
+
+    assert controller.killed == []
+
+
+def test_kill_does_nothing_if_the_pid_went_away_while_confirming(tmp_path, monkeypatch):
+    """The confirmation runs a nested event loop, so polls keep landing behind
+    it. If that process exited and the source respawned, the PID the user agreed
+    to kill may now be a different process."""
+    panel, controller, _ = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+
+    def confirm_and_repoll(*args, **kwargs):
+        panel.apply_poll({WORKER_KEY: [instance(5104)]})
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm_and_repoll)
+
+    panel._on_kill_clicked((WORKER_KEY, 4812))
+
+    assert controller.killed == []
+
+
+def test_add_process_appends_and_persists(tmp_path):
+    panel, _, config_path = make_panel_with_config(tmp_path, processes=[])
+    fired = []
+    panel.changed.connect(lambda: fired.append(True))
+
+    panel._add_processes([ProcessConfig(path=TRACER, display_name="tracer.exe")])
+
+    assert [p.path for p in panel.tracked()] == [TRACER]
+    assert [p.path for p in load_config(config_path).processes] == [TRACER]
+    assert fired == [True]
+
+
+def test_add_process_skips_one_already_tracked(tmp_path):
+    panel, _, _ = make_panel_with_config(tmp_path)
+
+    panel._add_processes([ProcessConfig(path="c:/sim/bin/worker.exe", display_name="Dup")])
+
+    assert len(panel.tracked()) == 1

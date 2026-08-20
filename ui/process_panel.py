@@ -10,9 +10,11 @@ from typing import Dict, List, Optional, Tuple
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import (
+    QDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -20,9 +22,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config import ProcessConfig
+from config import (
+    ConfigError,
+    ProcessConfig,
+    append_processes_to_config,
+    remove_process_from_config,
+    update_process_display_name,
+)
 from process_manager import ProcessInfo, ProcessStatus, normalized_path
+from ui.add_process_dialog import AddProcessDialog
 from ui.icons import ICON_BUTTON_STYLE, line_icon
+from worker import ActionWorker
 
 _NAME_COL, _PID_COL, _STATUS_COL, _REMOVE_COL = 0, 1, 2, 3
 
@@ -275,13 +285,156 @@ class ProcessPanel(QWidget):
     # -- handlers, completed in Task 8 --
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
-        pass
+        """Commit an in-place rename of a source's display name."""
+        if item.column() != _NAME_COL:
+            return
+        row = item.row()
+        if row >= len(self._rows):
+            return
+        # Only a group's first row carries a name, so only it can be renamed.
+        if not self._is_first_of_group(row):
+            return
+
+        source_path = self._rows[row][0]
+        proc = self._config_for(source_path)
+        if proc is None:
+            return
+
+        new_name = item.text().strip()
+        if not new_name:
+            # A blank label says nothing about which executable the row is.
+            self._set_item_text(item, proc.display_name)
+            return
+
+        self._set_item_text(item, new_name)
+        if new_name == proc.display_name:
+            return
+        proc.display_name = new_name
+
+        try:
+            update_process_display_name(self._config_path, proc.path, new_name)
+        except ConfigError as exc:
+            # As on the service paths: the rename has already taken effect in
+            # this session, so warn rather than reverting it.
+            QMessageBox.warning(
+                self,
+                "Could Not Save Config",
+                f"The process was renamed for this session, but saving it failed: {exc}",
+            )
+
+    def _set_item_text(self, item: QTableWidgetItem, text: str) -> None:
+        """Write to an item without the change coming back round as an edit."""
+        self.table.blockSignals(True)
+        item.setText(text)
+        self.table.blockSignals(False)
 
     def _on_add_process_clicked(self) -> None:
-        pass
+        dialog = AddProcessDialog(
+            self._controller,
+            {normalized_path(proc.path) for proc in self._processes},
+            self._refresh_interval_seconds,
+            self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._add_processes(dialog.processes_to_add)
+
+    def _add_processes(self, processes: List[ProcessConfig]) -> None:
+        known = {normalized_path(proc.path) for proc in self._processes}
+        new_processes = [p for p in processes if normalized_path(p.path) not in known]
+        if not new_processes:
+            return
+
+        self._processes.extend(new_processes)
+        # Rendered at once, as placeholders, rather than waiting for the poll the
+        # window is about to start: a row that appears a second later reads as
+        # the add not having worked.
+        self._render()
+
+        try:
+            append_processes_to_config(self._config_path, new_processes)
+        except ConfigError as exc:
+            QMessageBox.warning(
+                self,
+                "Could Not Save Config",
+                f"The process was added for this session, but saving it failed: {exc}",
+            )
+
+        self.changed.emit()
 
     def _on_remove_clicked(self, source_path: str) -> None:
-        pass
+        proc = self._config_for(source_path)
+        if proc is None:
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Remove Process",
+            f"Remove '{proc.display_name}' from this list?\n\n"
+            "This only stops the app from watching it. Any processes running "
+            "from it are left running.",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        self._processes.remove(proc)
+        self._groups.pop(source_path, None)
+        self._render()
+
+        try:
+            remove_process_from_config(self._config_path, proc.path)
+        except ConfigError as exc:
+            QMessageBox.warning(
+                self,
+                "Could Not Save Config",
+                f"The process was removed for this session, but saving it failed: {exc}",
+            )
+
+        self.changed.emit()
 
     def _on_kill_clicked(self, key: RowKey) -> None:
-        pass
+        source_path, pid = key
+        if pid is None:
+            return
+        proc = self._config_for(source_path)
+        if proc is None:
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Kill Process",
+            f"Kill process {pid} of '{proc.display_name}'?\n\n"
+            "The process is ended immediately. Anything it was in the middle of "
+            "may be lost.",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        # The dialog runs a nested event loop, so polls keep landing while the
+        # user reads it. If that process exited and the source respawned in the
+        # meantime, the PID they agreed to kill may now belong to a different
+        # process -- and this is immediate and irreversible.
+        if pid not in {inst.pid for inst in self._groups.get(source_path, [])}:
+            self._logger.warning(
+                f"{proc.display_name}: PID {pid} was gone by the time the kill was "
+                f"confirmed; nothing was killed"
+            )
+            return
+
+        self._busy_pids.add(pid)
+        self._render()
+
+        worker = ActionWorker(lambda p=pid, label=proc.display_name: self._controller.kill(p, label))
+        worker.action_finished.connect(lambda _result, p=pid: self._on_kill_finished(p))
+        self._workers.append(worker)
+        worker.finished.connect(
+            lambda w=worker: self._workers.remove(w) if w in self._workers else None
+        )
+        worker.start()
+
+    def _on_kill_finished(self, pid: int) -> None:
+        self._busy_pids.discard(pid)
+        self._render()
+        # The window bumps its epoch and re-polls, so the row goes now rather
+        # than lingering until the next tick.
+        self.changed.emit()
