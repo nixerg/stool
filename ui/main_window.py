@@ -32,7 +32,7 @@ from config import (
 )
 from controller import ActionResult, ServiceController, WaitPhase
 from logger import QtLogEmitter
-from service_manager import ServiceInfo, ServiceStatus
+from service_manager import ServiceStatus
 from ui.add_service_dialog import AddServiceDialog
 from ui.icons import ICON_BUTTON_STYLE, line_icon
 from ui.process_panel import ProcessPanel
