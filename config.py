@@ -396,26 +396,43 @@ def _read_raw_config(path: str) -> dict:
         raise ConfigError(f"Could not read config file {path}: {exc}") from exc
 
 
-def append_services_to_config(path: str, services: List[ServiceConfig]) -> List[ServiceConfig]:
-    """Append services to the `services` array of an existing config file.
+def _array_for_write(raw: dict, array_key: str, optional: bool, message: str):
+    """The named array from a raw config document, ready to be edited.
 
-    Returns the services actually written; names already present are skipped."""
-    if not services:
+    `optional` covers `processes`, which a config predating it simply does not
+    have: absent means empty rather than malformed. `services` is required, so an
+    absent array there is a config error like any other."""
+    entries = raw.get(array_key)
+    if entries is None and optional:
+        return None
+    if not isinstance(entries, list):
+        raise ConfigError(message)
+    return entries
+
+
+def _append_to_array(path, array_key, items, to_entry, identity_of, plural, optional=False):
+    if not items:
         return []
 
     raw = _read_raw_config(path)
-    entries = raw.get("services")
-    if not isinstance(entries, list):
-        raise ConfigError("Config field services must be a list before services can be added")
+    entries = _array_for_write(
+        raw, array_key, optional,
+        f"Config field {array_key} must be a list before {plural} can be added",
+    )
+    if entries is None:
+        entries = []
+        raw[array_key] = entries
 
-    seen_names = {e.get("name") for e in entries if isinstance(e, dict)}
+    seen = {identity_of(e) for e in entries if isinstance(e, dict)}
     added = []
-    for svc in services:
-        if svc.name in seen_names:
+    for item in items:
+        entry = to_entry(item)
+        key = identity_of(entry)
+        if key in seen:
             continue
-        seen_names.add(svc.name)
-        entries.append(_service_to_entry(svc))
-        added.append(svc)
+        seen.add(key)
+        entries.append(entry)
+        added.append(item)
 
     if not added:
         return []
@@ -424,24 +441,64 @@ def append_services_to_config(path: str, services: List[ServiceConfig]) -> List[
     return added
 
 
+def _remove_from_array(path, array_key, matches, noun, optional=False):
+    raw = _read_raw_config(path)
+    entries = _array_for_write(
+        raw, array_key, optional,
+        f"Config field {array_key} must be a list before a {noun} can be removed",
+    )
+    if entries is None:
+        return False
+
+    remaining = [e for e in entries if not (isinstance(e, dict) and matches(e))]
+    if len(remaining) == len(entries):
+        return False
+
+    raw[array_key] = remaining
+    _write_json_atomically(path, raw)
+    return True
+
+
+def _update_entry_field(path, array_key, matches, field_name, value, noun, optional=False):
+    raw = _read_raw_config(path)
+    entries = _array_for_write(
+        raw, array_key, optional,
+        f"Config field {array_key} must be a list before a {noun} can be renamed",
+    )
+    if entries is None:
+        return False
+
+    for entry in entries:
+        if isinstance(entry, dict) and matches(entry):
+            entry[field_name] = value
+            _write_json_atomically(path, raw)
+            return True
+    return False
+
+
+def _service_identity(entry: dict):
+    return entry.get("name")
+
+
+def _service_matches(name: str):
+    return lambda entry: entry.get("name") == name
+
+
+def append_services_to_config(path: str, services: List[ServiceConfig]) -> List[ServiceConfig]:
+    """Append services to the `services` array of an existing config file.
+
+    Returns the services actually written; names already present are skipped."""
+    return _append_to_array(
+        path, "services", services, _service_to_entry, _service_identity, "services"
+    )
+
+
 def remove_service_from_config(path: str, name: str) -> bool:
     """Drop the entry with this service name from the `services` array.
 
     Returns True if an entry was removed, False if the name was not there — a
     service the user removed before it was ever persisted is not an error."""
-    raw = _read_raw_config(path)
-
-    entries = raw.get("services")
-    if not isinstance(entries, list):
-        raise ConfigError("Config field services must be a list before a service can be removed")
-
-    remaining = [e for e in entries if not (isinstance(e, dict) and e.get("name") == name)]
-    if len(remaining) == len(entries):
-        return False
-
-    raw["services"] = remaining
-    _write_json_atomically(path, raw)
-    return True
+    return _remove_from_array(path, "services", _service_matches(name), "service")
 
 
 def update_service_display_name(path: str, name: str, display_name: str) -> bool:
@@ -450,18 +507,44 @@ def update_service_display_name(path: str, name: str, display_name: str) -> bool
     Returns True if an entry was rewritten, False if the name was not there — the
     same tolerance remove_service_from_config has, for a service renamed before it
     was ever persisted."""
-    raw = _read_raw_config(path)
+    return _update_entry_field(
+        path, "services", _service_matches(name), "display_name", display_name, "service"
+    )
 
-    entries = raw.get("services")
-    if not isinstance(entries, list):
-        raise ConfigError("Config field services must be a list before a service can be renamed")
 
-    for entry in entries:
-        if isinstance(entry, dict) and entry.get("name") == name:
-            entry["display_name"] = display_name
-            _write_json_atomically(path, raw)
-            return True
-    return False
+def _process_to_entry(proc: ProcessConfig) -> dict:
+    return {"path": proc.path, "display_name": proc.display_name}
+
+
+def _process_identity(entry: dict) -> str:
+    return normalized_path(entry.get("path") or "")
+
+
+def _process_matches(process_path: str):
+    key = normalized_path(process_path)
+    return lambda entry: _process_identity(entry) == key
+
+
+def append_processes_to_config(path: str, processes: List[ProcessConfig]) -> List[ProcessConfig]:
+    """Append processes to the `processes` array, creating it if the config
+    predates the array. Paths already present — under any spelling — are skipped."""
+    return _append_to_array(
+        path, "processes", processes, _process_to_entry, _process_identity,
+        "processes", optional=True,
+    )
+
+
+def remove_process_from_config(path: str, process_path: str) -> bool:
+    return _remove_from_array(
+        path, "processes", _process_matches(process_path), "process", optional=True
+    )
+
+
+def update_process_display_name(path: str, process_path: str, display_name: str) -> bool:
+    return _update_entry_field(
+        path, "processes", _process_matches(process_path), "display_name", display_name,
+        "process", optional=True,
+    )
 
 
 def update_config_section(path: str, section: str, fields: dict) -> None:
