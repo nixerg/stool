@@ -13,6 +13,7 @@ from config import (
     AppConfig,
     MainWindowConfig,
     ServiceConfig,
+    ProcessConfig,
 )
 
 
@@ -806,3 +807,93 @@ def test_create_default_config_reports_a_directory_it_cannot_write_to(tmp_path):
 
     with pytest.raises(ConfigError, match="Could not write config file"):
         create_default_config(path)
+
+
+# -- processes array ---------------------------------------------------------
+
+
+def test_load_config_processes(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": [{"path": "C:\\Sim\\bin\\worker.exe", "display_name": "Sim Worker"}],
+    })
+
+    result = load_config(path)
+
+    assert result.processes == [
+        ProcessConfig(path="C:\\Sim\\bin\\worker.exe", display_name="Sim Worker")
+    ]
+
+
+def test_load_config_processes_absent_is_empty(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+    })
+
+    assert load_config(path).processes == []
+
+
+def test_load_config_process_display_name_defaults_to_basename(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": [{"path": "C:\\Sim\\bin\\worker.exe"}],
+    })
+
+    assert load_config(path).processes[0].display_name == "worker.exe"
+
+
+def test_load_config_process_missing_path(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": [{"display_name": "Nameless"}],
+    })
+
+    with pytest.raises(ConfigError, match="missing required field: path"):
+        load_config(path)
+
+
+def test_load_config_process_empty_path(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": [{"path": "   "}],
+    })
+
+    with pytest.raises(ConfigError, match="non-empty path"):
+        load_config(path)
+
+
+def test_load_config_processes_not_a_list(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": {"path": "C:\\w.exe"},
+    })
+
+    with pytest.raises(ConfigError, match="processes must be a list"):
+        load_config(path)
+
+
+def test_load_config_duplicate_process_path_ignores_case_and_separator(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": [
+            {"path": "C:\\Sim\\bin\\worker.exe"},
+            {"path": "c:/sim/bin/worker.exe"},
+        ],
+    })
+
+    with pytest.raises(ConfigError, match="duplicate process path"):
+        load_config(path)

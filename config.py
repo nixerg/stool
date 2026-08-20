@@ -4,6 +4,8 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+from process_manager import normalized_path
+
 
 class ConfigError(Exception):
     pass
@@ -15,6 +17,15 @@ class ServiceConfig:
     display_name: str
     kill_timeout_seconds: Optional[float] = None
     start_timeout_seconds: Optional[float] = None
+
+
+@dataclass
+class ProcessConfig:
+    """An executable the user is watching. Identified by its path, because the
+    thing being tracked is the image, not any one process started from it."""
+
+    path: str
+    display_name: str
 
 
 @dataclass
@@ -52,6 +63,9 @@ class AppConfig:
     # leave either out entirely -- which is what lets a generated one stay minimal.
     main_window: MainWindowConfig = field(default_factory=MainWindowConfig)
     add_service_window: AddServiceWindowConfig = field(default_factory=AddServiceWindowConfig)
+    # Optional for the same reason the array is: a config predating this feature
+    # must still construct.
+    processes: List[ProcessConfig] = field(default_factory=list)
 
 
 _REQUIRED_TOP_LEVEL_FIELDS = ("kill_timeout_seconds", "log_file", "services")
@@ -159,6 +173,43 @@ def _add_service_window_config(raw: dict) -> AddServiceWindowConfig:
     return AddServiceWindowConfig(refresh_interval_seconds=refresh_interval)
 
 
+def _processes(raw: dict) -> List[ProcessConfig]:
+    """Parse the optional `processes` array.
+
+    Optional, unlike `services`: every config written before processes existed
+    has no such key and must keep loading."""
+    if "processes" not in raw:
+        return []
+
+    entries = raw["processes"]
+    if not isinstance(entries, list):
+        raise ConfigError(f"Config field processes must be a list, got: {entries!r}")
+
+    processes = []
+    seen_paths = set()
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise ConfigError(f"Process at index {i} must be an object, got: {entry!r}")
+        if "path" not in entry:
+            raise ConfigError(f"Process at index {i} is missing required field: path")
+        path = entry["path"]
+        if not isinstance(path, str) or not path.strip():
+            raise ConfigError(f"Process at index {i} must have a non-empty path, got: {path!r}")
+
+        # Compared normalised so two spellings of one file cannot both be tracked
+        # and then fight over the same rows.
+        key = normalized_path(path)
+        if key in seen_paths:
+            raise ConfigError(f"Config lists duplicate process path: {path}")
+        seen_paths.add(key)
+
+        processes.append(ProcessConfig(
+            path=path,
+            display_name=entry.get("display_name") or os.path.basename(path),
+        ))
+    return processes
+
+
 def load_config(path: str) -> AppConfig:
     if not os.path.isfile(path):
         raise ConfigError(f"Config file not found: {path}")
@@ -225,6 +276,7 @@ def load_config(path: str) -> AppConfig:
         services=services,
         main_window=_main_window_config(raw),
         add_service_window=_add_service_window_config(raw),
+        processes=_processes(raw),
     )
 
 
