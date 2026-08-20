@@ -8,9 +8,10 @@ except Exception:
     QT_AVAILABLE = False
 
 from config import ServiceConfig
+from process_manager import ProcessInfo
 from service_manager import ServiceInfo, ServiceStatus
 from controller import ActionResult, WaitPhase
-from worker import PollWorker, ActionWorker, ActionWaitBridge
+from worker import PollWorker, ActionWorker, ActionWaitBridge, PollResult
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +33,17 @@ class StubController:
         return self._poll_result
 
 
+class StubProcessController:
+    def __init__(self, groups=None, error=None):
+        self.groups = groups if groups is not None else {}
+        self.error = error
+
+    def poll(self, processes):
+        if self.error is not None:
+            raise self.error
+        return dict(self.groups)
+
+
 def test_poll_worker_emits_poll_finished_with_controller_result():
     svc = ServiceConfig(name="Spooler", display_name="Print Spooler")
     expected = {"Spooler": ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210)}
@@ -42,8 +54,48 @@ def test_poll_worker_emits_poll_finished_with_controller_result():
     worker.poll_finished.connect(received.append)
     worker.run()  # call synchronously; threading itself is Qt's responsibility, not ours to test
 
-    assert received == [expected]
+    assert received[0].services == expected
     assert controller.poll_all_calls == [[svc]]
+
+
+def test_poll_worker_carries_both_halves():
+    services = {"Spooler": ServiceInfo(name="Spooler", status=ServiceStatus.RUNNING, pid=4)}
+    groups = {"c:\\w.exe": [ProcessInfo(pid=1, name="w.exe", path="C:\\w.exe", create_time=0.0)]}
+    worker = PollWorker(
+        StubController(services), [], StubProcessController(groups), []
+    )
+
+    captured = []
+    worker.poll_finished.connect(captured.append)
+    worker.run()
+
+    assert captured[0] == PollResult(services=services, processes=groups)
+
+
+def test_poll_worker_reports_a_failed_process_scan_as_none():
+    """None means "leave the process table alone". An empty dict would mean
+    "every source has nothing running", flipping every row to Not exist because
+    psutil hiccuped."""
+    worker = PollWorker(
+        StubController({}), [], StubProcessController(error=RuntimeError("boom")), []
+    )
+
+    captured = []
+    worker.poll_finished.connect(captured.append)
+    worker.run()
+
+    assert captured[0].processes is None
+    assert captured[0].services == {}
+
+
+def test_poll_worker_without_a_process_controller_reports_none():
+    worker = PollWorker(StubController({}), [])
+
+    captured = []
+    worker.poll_finished.connect(captured.append)
+    worker.run()
+
+    assert captured[0].processes is None
 
 
 def test_action_worker_emits_action_finished_with_callable_result():

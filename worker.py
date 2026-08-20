@@ -1,23 +1,60 @@
 import threading
-from typing import Callable, List
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from config import ServiceConfig
+from config import ProcessConfig, ServiceConfig
 from controller import ServiceController, WaitPhase
+from process_manager import ProcessInfo
+from service_manager import ServiceInfo
+
+
+@dataclass
+class PollResult:
+    """One tick's reading of both tables.
+
+    A dataclass rather than a second signal argument: the payload can gain a
+    field later without another signature change rippling through the window and
+    its tests."""
+
+    services: Dict[str, ServiceInfo]
+    # None means the process scan failed and the table should be left alone. An
+    # empty dict is a real answer -- "these sources have nothing running".
+    processes: Optional[Dict[str, List[ProcessInfo]]] = None
 
 
 class PollWorker(QThread):
-    poll_finished = Signal(dict)
+    poll_finished = Signal(object)
 
-    def __init__(self, controller: ServiceController, services: List[ServiceConfig], parent=None):
+    def __init__(
+        self,
+        controller: ServiceController,
+        services: List[ServiceConfig],
+        process_controller=None,
+        processes: List[ProcessConfig] = (),
+        parent=None,
+    ):
         super().__init__(parent)
         self._controller = controller
         self._services = services
+        self._process_controller = process_controller
+        self._processes = list(processes)
 
     def run(self) -> None:
-        result = self._controller.poll_all(self._services)
-        self.poll_finished.emit(result)
+        services = self._controller.poll_all(self._services)
+
+        processes = None
+        if self._process_controller is not None:
+            try:
+                processes = self._process_controller.poll(self._processes)
+            except Exception:
+                # Already logged by the controller. Caught here rather than
+                # there because only this end knows the service half of the tick
+                # must still land.
+                processes = None
+
+        self.poll_finished.emit(PollResult(services=services, processes=processes))
 
 
 class ActionWorker(QThread):
