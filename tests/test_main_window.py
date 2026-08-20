@@ -56,7 +56,7 @@ class StubController:
         self.kill_calls.append((svc.name, pid))
         return ActionResult(svc.name, "kill", True, f"killed PID {pid}")
 
-    def start_service(self, svc):
+    def start_service(self, svc, wait=None):
         return ActionResult(svc.name, "start", True, "started")
 
     def restart_service(self, svc, wait=None):
@@ -66,7 +66,7 @@ class StubController:
         self.stop_all_calls.append([s.name for s in services])
         return [ActionResult(s.name, "stop", True, "stopped") for s in services]
 
-    def start_all(self, services):
+    def start_all(self, services, wait=None):
         return [ActionResult(s.name, "start", True, "started") for s in services]
 
     def restart_all(self, services, wait=None):
@@ -1241,13 +1241,13 @@ def test_removing_a_service_forgets_everything_keyed_by_its_name(qtbot, tmp_path
     qtbot.addWidget(window)
     poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
     window._last_status["Spooler"] = ServiceStatus.RUNNING
-    window._stop_deadlines["Spooler"] = ("graceful", time.monotonic() + 30)
-    window._stop_waits["Spooler"] = object()
+    window._action_deadlines["Spooler"] = ("graceful", time.monotonic() + 30)
+    window._action_waits["Spooler"] = object()
     window._busy_services.add("Spooler")
 
     remove_button(window, 0).click()
 
-    for state in (window._pids, window._last_status, window._stop_waits, window._stop_deadlines):
+    for state in (window._pids, window._last_status, window._action_waits, window._action_deadlines):
         assert "Spooler" not in state
     assert "Spooler" not in window._busy_services
 
@@ -1784,9 +1784,9 @@ class WaitingController(StubController):
 
     def __init__(self, phase=None, seconds=30):
         super().__init__()
-        from controller import StopPhase
+        from controller import WaitPhase
 
-        self.phase = phase or StopPhase.GRACEFUL
+        self.phase = phase or WaitPhase.GRACEFUL
         self.seconds = seconds
         self.was_cancelled = False
         self.finish = threading.Event()
@@ -1857,10 +1857,10 @@ def test_pressing_kill_during_a_wait_cancels_it_and_starts_no_new_action(qtbot):
 
 
 def test_the_kill_button_is_dead_during_the_wait_after_a_kill(qtbot):
-    from controller import StopPhase
+    from controller import WaitPhase
     from ui.main_window import MainWindow
 
-    controller = WaitingController(phase=StopPhase.AFTER_KILL, seconds=10)
+    controller = WaitingController(phase=WaitPhase.AFTER_KILL, seconds=10)
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
@@ -1874,10 +1874,10 @@ def test_the_kill_button_is_dead_during_the_wait_after_a_kill(qtbot):
 def test_a_poll_landing_mid_countdown_does_not_clobber_it(qtbot):
     """During the wait after a kill the SCM has not caught up and still answers
     Running, which is the one thing the cell must not say."""
-    from controller import StopPhase
+    from controller import WaitPhase
     from ui.main_window import MainWindow
 
-    controller = WaitingController(phase=StopPhase.AFTER_KILL, seconds=10)
+    controller = WaitingController(phase=WaitPhase.AFTER_KILL, seconds=10)
     controller.poll_result = {
         "Spooler": ServiceInfo("Spooler", ServiceStatus.RUNNING, 4210),
         "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.STOPPED, None),
@@ -1939,9 +1939,9 @@ class NeverEndingWaitController(StubController):
     way a controller with a broken try/finally would."""
 
     def stop_service(self, svc, wait=None):
-        from controller import StopPhase
+        from controller import WaitPhase
 
-        wait.started(svc.name, StopPhase.GRACEFUL, 30)
+        wait.started(svc.name, WaitPhase.GRACEFUL, 30)
         return super().stop_service(svc)
 
 
@@ -1958,8 +1958,100 @@ def test_a_wait_that_never_ends_is_still_cleaned_up_when_the_action_finishes(qtb
 
     # A stranded deadline would pin the row's status cell for the rest of the
     # session, since _on_tick keeps re-rendering every service it names.
-    assert window._stop_deadlines == {}
-    assert window._stop_waits == {}
+    assert window._action_deadlines == {}
+    assert window._action_waits == {}
+
+
+class RestartingController(StubController):
+    """Restarts the way the real controller does: a graceful stop wait, then a
+    start wait opened straight after it, with the poll still answering Stopped in
+    between — which is exactly the reading the row must not fall back to."""
+
+    def __init__(self, seconds=30):
+        super().__init__()
+        self.seconds = seconds
+        self.finish = threading.Event()
+
+    def restart_service(self, svc, wait=None):
+        from controller import WaitPhase
+
+        wait.started(svc.name, WaitPhase.GRACEFUL, self.seconds)
+        wait.ended(svc.name)
+        wait.started(svc.name, WaitPhase.STARTING, self.seconds)
+        try:
+            self.finish.wait(5)
+        finally:
+            wait.ended(svc.name)
+        return ActionResult(svc.name, "restart", True, "started")
+
+
+def test_a_restart_shows_the_start_rather_than_the_stop_it_just_finished(qtbot):
+    """The stop half leaves the polled status at Stopped. Reporting the start as
+    its own wait is what keeps the row off it."""
+    from ui.main_window import MainWindow
+
+    controller = RestartingController(seconds=30)
+    controller.poll_result = {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.STOPPED, None),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.STOPPED, None),
+    }
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    restart_button = window.table.cellWidget(0, 3).findChild(object, "restart_button")
+    restart_button.click()
+    qtbot.waitUntil(
+        lambda: window.table.item(0, _STATUS_COL).text().startswith("Starting…"), timeout=5000
+    )
+
+    # Rounded from the remaining time, so a slow machine can legitimately show 29s.
+    assert re.fullmatch(r"Starting… (30|29)s", window.table.item(0, _STATUS_COL).text())
+    # The kill button belongs to the graceful stop alone; there is nothing to cut
+    # short about a start.
+    assert kill_button(window, 0).isEnabled() is False
+    controller.finish.set()
+
+
+class BatchRestartController(StubController):
+    """Hands the first service's result over and then holds the batch open, the
+    way the real controller does while it works through the remaining services."""
+
+    def __init__(self):
+        super().__init__()
+        self.finish = threading.Event()
+
+    def restart_all(self, services, wait=None):
+        results = [ActionResult(svc.name, "restart", True, "started") for svc in services]
+        wait.finished(results[0])
+        self.finish.wait(5)
+        for result in results[1:]:
+            wait.finished(result)
+        return results
+
+
+def test_a_bulk_restart_puts_each_service_on_its_row_as_it_finishes(qtbot, monkeypatch):
+    """Held back until the batch ends, a service restarted first reads Stopped
+    while the rest of the batch works through."""
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    controller = BatchRestartController()
+    controller.poll_result = {
+        "Spooler": ServiceInfo("Spooler", ServiceStatus.STOPPED, None),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.STOPPED, None),
+    }
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    window.restart_all_button.click()
+
+    qtbot.waitUntil(
+        lambda: window.table.item(0, _STATUS_COL).text() == "Running", timeout=5000
+    )
+    # The batch is still running, so the service it has not reached yet stands at
+    # its last real reading.
+    assert window.table.item(1, _STATUS_COL).text() == "Stopped"
+    controller.finish.set()
 
 
 def test_every_row_button_is_square(qtbot):
@@ -2129,6 +2221,36 @@ def test_a_successful_start_shows_running_before_any_poll_confirms_it(qtbot):
     row_action_button(window, 0, "start_button").click()
 
     wait_for_status(qtbot, window, 0, "Running")
+    controller.gate.set()
+
+
+class StartingController(GatedPollController):
+    """Reports the PID its confirming query returned, the way the real
+    controller does once the start has been confirmed."""
+
+    def start_service(self, svc, wait=None):
+        return ActionResult(svc.name, "start", True, "started", 7331)
+
+
+def test_a_successful_start_shows_the_pid_before_any_poll_confirms_it(qtbot):
+    """The status cell reads Running the moment the start lands. An empty PID
+    column beside it reads as a service that came up without a process, and
+    leaves the row's ✕ dead until a poll gets round to filling the gap in."""
+    from ui.main_window import MainWindow
+
+    controller = StartingController()
+    controller.poll_result = stopped_everywhere()
+    window = MainWindow(make_quiet_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    wait_for_status(qtbot, window, 0, "Stopped")
+
+    # No poll may finish from here on, so anything that appears is the window's
+    # own doing rather than a fresh reading.
+    controller.gate.clear()
+    row_action_button(window, 0, "start_button").click()
+
+    qtbot.waitUntil(lambda: pid_text(window, 0) == "7331", timeout=2000)
+    assert kill_button(window, 0).isEnabled() is True
     controller.gate.set()
 
 

@@ -1,7 +1,7 @@
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from config import ServiceConfig
 from service_manager import InstalledService, ServiceBackend, ServiceInfo, ServiceStatus
@@ -13,25 +13,31 @@ class ActionResult:
     action: str
     success: bool
     message: str
+    # The PID the action left the service on, where it confirmed one. A start
+    # reads it from the very query that confirmed the service was running, so
+    # the caller does not have to ask the SCM the same question all over again.
+    pid: Optional[int] = None
 
 
-class StopPhase(str, Enum):
-    """Which of stop_service's two waits is running."""
+class WaitPhase(str, Enum):
+    """Which of an action's waits is running."""
 
     # Waiting for the service to stop of its own accord. Can be cut short.
     GRACEFUL = "graceful"
     # Process killed; waiting for the SCM to notice and report it stopped.
     AFTER_KILL = "after_kill"
+    # Waiting for the service to come up.
+    STARTING = "starting"
 
 
-class StopWait:
-    """What stop_service reports, and asks about, while it waits during a stop.
+class ActionWait:
+    """What an action reports, and asks about, while it waits and as it finishes.
 
-    This default does nothing. Only the UI needs to watch a wait; the controller's
-    own tests and any other caller want a stop that simply runs, and a null object
-    keeps the wait loop free of "is anyone listening" branches."""
+    This default does nothing. Only the UI needs to watch an action; the
+    controller's own tests and any other caller want one that simply runs, and a
+    null object keeps the wait loops free of "is anyone listening" branches."""
 
-    def started(self, service_name: str, phase: StopPhase, seconds: float) -> None:
+    def started(self, service_name: str, phase: WaitPhase, seconds: float) -> None:
         pass
 
     def ended(self, service_name: str) -> None:
@@ -40,8 +46,15 @@ class StopWait:
     def cancelled(self) -> bool:
         return False
 
+    def finished(self, result: ActionResult) -> None:
+        """One service of a bulk run is done. Reported as it lands rather than
+        with the batch's other results at the end: a service restarted first
+        would otherwise sit on its last polled status — the Stopped its own stop
+        produced — for the rest of the run."""
+        pass
 
-_NO_WAIT = StopWait()
+
+_NO_WAIT = ActionWait()
 
 
 class ServiceController:
@@ -93,20 +106,32 @@ class ServiceController:
             self._logger.error(f"Could not list installed services: {exc}")
             raise
 
-    def start_service(self, svc: ServiceConfig) -> ActionResult:
+    def start_service(self, svc: ServiceConfig, wait: ActionWait = _NO_WAIT) -> ActionResult:
         self._logger.info(f"{svc.display_name}: start requested")
-        try:
-            self._backend.start(svc.name)
-        except Exception as exc:
-            self._logger.error(f"{svc.display_name}: start failed: {exc}")
-            return ActionResult(svc.name, "start", False, str(exc))
-
-        # The backend only queues the start, and it swallows "already running" — which
-        # is what the SCM answers for a service whose process was killed moments ago
-        # and not yet reaped. Neither says the service came up, so confirm it did
-        # rather than reporting a start nobody performed.
         timeout = self._start_timeout_for(svc)
-        running = self._wait_for_status(svc, ServiceStatus.RUNNING, self._time() + timeout)
+
+        # Opened before the start is even requested, because StartService blocks
+        # until the SCM accepts it. Report the wait afterwards and a restart's row
+        # would show the Stopped its own stop just produced for the whole of that
+        # time, which reads as a restart that stopped the service and left it down.
+        wait.started(svc.name, WaitPhase.STARTING, timeout)
+        try:
+            try:
+                self._backend.start(svc.name)
+            except Exception as exc:
+                self._logger.error(f"{svc.display_name}: start failed: {exc}")
+                return ActionResult(svc.name, "start", False, str(exc))
+
+            # The backend only queues the start, and it swallows "already running" — which
+            # is what the SCM answers for a service whose process was killed moments ago
+            # and not yet reaped. Neither says the service came up, so confirm it did
+            # rather than reporting a start nobody performed.
+            running, info = self._wait_for_status(svc, ServiceStatus.RUNNING, self._time() + timeout)
+        finally:
+            # A countdown still running on a row whose action has finished — or
+            # failed outright — would pin that row for the rest of the session.
+            wait.ended(svc.name)
+
         if running is False:
             self._logger.error(
                 f"{svc.display_name}: start requested but the service was not running "
@@ -117,7 +142,10 @@ class ServiceController:
             self._logger.warning(f"{svc.display_name}: could not confirm the service is running")
 
         self._logger.info(f"{svc.display_name}: started")
-        return ActionResult(svc.name, "start", True, "started")
+        # Only from a query that actually confirmed RUNNING: an unconfirmed start
+        # has no PID to offer, and one guessed at would arm the row's kill button
+        # against a process that may never have existed.
+        return ActionResult(svc.name, "start", True, "started", info.pid if info else None)
 
     def _start_timeout_for(self, svc: ServiceConfig) -> float:
         """A service's own start timeout if it declares one, else the global default.
@@ -127,7 +155,7 @@ class ServiceController:
             return svc.start_timeout_seconds
         return self._default_start_timeout
 
-    def stop_service(self, svc: ServiceConfig, wait: StopWait = _NO_WAIT) -> ActionResult:
+    def stop_service(self, svc: ServiceConfig, wait: ActionWait = _NO_WAIT) -> ActionResult:
         self._logger.info(f"{svc.display_name}: stop requested")
         timeout = svc.kill_timeout_seconds if svc.kill_timeout_seconds is not None else self._default_kill_timeout
 
@@ -145,7 +173,7 @@ class ServiceController:
         elif info.status != ServiceStatus.STOPPED:
             # Reported only when there is actually a wait: a service already stopped
             # by the first query would otherwise flash a countdown onto its row.
-            wait.started(svc.name, StopPhase.GRACEFUL, timeout)
+            wait.started(svc.name, WaitPhase.GRACEFUL, timeout)
             try:
                 while info.status != ServiceStatus.STOPPED and self._time() < deadline:
                     self._sleep(self._wait_poll_interval)
@@ -184,9 +212,9 @@ class ServiceController:
             # it does, the service still counts as running and a start request is
             # rejected as "already running" — which start() treats as the desired
             # end state, so a restart would silently leave the service down.
-            wait.started(svc.name, StopPhase.AFTER_KILL, timeout)
+            wait.started(svc.name, WaitPhase.AFTER_KILL, timeout)
             try:
-                stopped = self._wait_for_status(svc, ServiceStatus.STOPPED, self._time() + timeout)
+                stopped, _ = self._wait_for_status(svc, ServiceStatus.STOPPED, self._time() + timeout)
             finally:
                 wait.ended(svc.name)
             if stopped is False:
@@ -267,35 +295,49 @@ class ServiceController:
 
     def _wait_for_status(
         self, svc: ServiceConfig, target: ServiceStatus, deadline: float
-    ) -> Optional[bool]:
+    ) -> Tuple[Optional[bool], Optional[ServiceInfo]]:
         """Poll until the SCM reports the service in `target`.
 
-        True if it got there, False if it had not by the deadline, and None if the
-        backend started erroring — the same "stop waiting, the status is unreadable"
-        handling the graceful wait loop uses, kept distinct from a definite False so
-        the caller can tell "wrong state" from "cannot tell"."""
+        The verdict is True if it got there, False if it had not by the deadline,
+        and None if the backend started erroring — the same "stop waiting, the
+        status is unreadable" handling the graceful wait loop uses, kept distinct
+        from a definite False so the caller can tell "wrong state" from "cannot
+        tell".
+
+        The status that settled it comes back alongside, because the query that
+        confirms a service is running is also the one carrying its new PID."""
         while True:
             info = self._query_while_waiting(svc)
             if info is None:
-                return None
+                return None, None
             if info.status == target:
-                return True
+                return True, info
             if self._time() >= deadline:
-                return False
+                return False, info
             self._sleep(self._wait_poll_interval)
 
-    def restart_service(self, svc: ServiceConfig, wait: StopWait = _NO_WAIT) -> ActionResult:
+    def restart_service(self, svc: ServiceConfig, wait: ActionWait = _NO_WAIT) -> ActionResult:
         stop_result = self.stop_service(svc, wait)
         if not stop_result.success:
             return ActionResult(svc.name, "restart", False, f"stop failed: {stop_result.message}")
-        start_result = self.start_service(svc)
-        return ActionResult(svc.name, "restart", start_result.success, start_result.message)
+        # Straight on to the start, and the same wait goes with it: the stop's
+        # own wait has just ended, and without one covering the start the row
+        # falls back to the Stopped that stop produced.
+        start_result = self.start_service(svc, wait)
+        return ActionResult(
+            svc.name, "restart", start_result.success, start_result.message, start_result.pid
+        )
 
-    def start_all(self, services: List[ServiceConfig]) -> List[ActionResult]:
-        return [self.start_service(svc) for svc in services]
+    def _handing_over(self, result: ActionResult, wait: ActionWait) -> ActionResult:
+        """Report one service of a bulk run as done, and pass its result on."""
+        wait.finished(result)
+        return result
 
-    def stop_all(self, services: List[ServiceConfig], wait: StopWait = _NO_WAIT) -> List[ActionResult]:
-        return [self.stop_service(svc, wait) for svc in services]
+    def start_all(self, services: List[ServiceConfig], wait: ActionWait = _NO_WAIT) -> List[ActionResult]:
+        return [self._handing_over(self.start_service(svc, wait), wait) for svc in services]
 
-    def restart_all(self, services: List[ServiceConfig], wait: StopWait = _NO_WAIT) -> List[ActionResult]:
-        return [self.restart_service(svc, wait) for svc in services]
+    def stop_all(self, services: List[ServiceConfig], wait: ActionWait = _NO_WAIT) -> List[ActionResult]:
+        return [self._handing_over(self.stop_service(svc, wait), wait) for svc in services]
+
+    def restart_all(self, services: List[ServiceConfig], wait: ActionWait = _NO_WAIT) -> List[ActionResult]:
+        return [self._handing_over(self.restart_service(svc, wait), wait) for svc in services]

@@ -132,6 +132,22 @@ Each of **Stop All**, **Start All** and **Restart All** brackets its log lines
 with a header and a summary, so you can see which lines belong to the last
 command.
 
+## Starting and restarting a service
+
+**Start** shows `Starting…` with a countdown of `start_timeout_seconds` while it
+waits for the service to come up, and reports a failure if it never does. The new
+PID appears at the same moment as `Running`: the query that confirms the service
+is up is the one that reads it, so the row never shows a running service with an
+empty PID column.
+
+**Restart** stops the service and starts it again without pausing in between, so
+the row runs `Stopping…` straight into `Starting…` and never rests on `Stopped`.
+A row that did rest on `Stopped` would read as a restart that took the service
+down and left it there.
+
+During **Restart All** each service's row is updated the moment that service is
+done, rather than the whole batch's rows changing together at the end.
+
 ## Renaming services in the list
 
 Double-click a name in the table to edit it in place. This changes only the label

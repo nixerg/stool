@@ -9,8 +9,8 @@ except Exception:
 
 from config import ServiceConfig
 from service_manager import ServiceInfo, ServiceStatus
-from controller import ActionResult, StopPhase
-from worker import PollWorker, ActionWorker, StopWaitBridge
+from controller import ActionResult, WaitPhase
+from worker import PollWorker, ActionWorker, ActionWaitBridge
 
 
 @pytest.fixture(autouse=True)
@@ -86,7 +86,7 @@ def test_action_worker_supports_bulk_list_result():
 
 
 def test_bridge_is_not_cancelled_until_cancel_is_called():
-    bridge = StopWaitBridge()
+    bridge = ActionWaitBridge()
 
     assert bridge.cancelled() is False
 
@@ -99,28 +99,28 @@ def test_a_new_wait_clears_a_previous_cancellation():
     """One bridge serves a whole Stop All, and stop_all is sequential. Without
     this, cancelling one service's wait would leave the flag set and force-kill
     every service after it."""
-    bridge = StopWaitBridge()
-    bridge.started("Spooler", StopPhase.GRACEFUL, 30)
+    bridge = ActionWaitBridge()
+    bridge.started("Spooler", WaitPhase.GRACEFUL, 30)
     bridge.cancel()
     bridge.ended("Spooler")
 
-    bridge.started("MyCustomSvc", StopPhase.GRACEFUL, 30)
+    bridge.started("MyCustomSvc", WaitPhase.GRACEFUL, 30)
 
     assert bridge.cancelled() is False
 
 
 def test_started_emits_the_phase_value_and_the_seconds():
-    bridge = StopWaitBridge()
+    bridge = ActionWaitBridge()
     received = []
     bridge.wait_started.connect(lambda *args: received.append(args))
 
-    bridge.started("Spooler", StopPhase.AFTER_KILL, 12.5)
+    bridge.started("Spooler", WaitPhase.AFTER_KILL, 12.5)
 
     assert received == [("Spooler", "after_kill", 12.5)]
 
 
 def test_ended_emits_the_service_name():
-    bridge = StopWaitBridge()
+    bridge = ActionWaitBridge()
     received = []
     bridge.wait_ended.connect(received.append)
 
