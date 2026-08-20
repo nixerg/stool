@@ -41,6 +41,9 @@ class MainWindowConfig:
     # Heights of the table pane and the log pane, written back on close.
     # None means "no saved split yet"; the window picks its own proportions.
     splitter_sizes: Optional[List[int]] = None
+    # Heights of the services table and the processes table inside the top pane.
+    # None means "no saved split yet", as with splitter_sizes.
+    tables_splitter_sizes: Optional[List[int]] = None
 
 
 @dataclass
@@ -48,6 +51,14 @@ class AddServiceWindowConfig:
     """Settings owned by the Add Service window."""
 
     # How often the dialog re-enumerates installed services. 0 = off.
+    refresh_interval_seconds: float = 10
+
+
+@dataclass
+class AddProcessWindowConfig:
+    """Settings owned by the Add Process window."""
+
+    # How often the dialog re-enumerates running processes. 0 = off.
     refresh_interval_seconds: float = 10
 
 
@@ -63,6 +74,7 @@ class AppConfig:
     # leave either out entirely -- which is what lets a generated one stay minimal.
     main_window: MainWindowConfig = field(default_factory=MainWindowConfig)
     add_service_window: AddServiceWindowConfig = field(default_factory=AddServiceWindowConfig)
+    add_process_window: AddProcessWindowConfig = field(default_factory=AddProcessWindowConfig)
     # Optional for the same reason the array is: a config predating this feature
     # must still construct.
     processes: List[ProcessConfig] = field(default_factory=list)
@@ -111,14 +123,14 @@ def _window_dimension(section: dict, key: str, field_description: str, default: 
     return value
 
 
-def _splitter_sizes(section: dict) -> Optional[List[int]]:
-    """Parse the persisted pane heights. This value is written by the app itself,
-    but it is still validated: a hand-edited or truncated one would otherwise
-    reach QSplitter.setSizes() as garbage."""
-    field_description = "main_window.splitter_sizes"
-    if "splitter_sizes" not in section:
+def _splitter_sizes(section: dict, key: str = "splitter_sizes") -> Optional[List[int]]:
+    """Parse a persisted pair of pane heights. These values are written by the app
+    itself, but they are still validated: a hand-edited or truncated one would
+    otherwise reach QSplitter.setSizes() as garbage."""
+    field_description = f"main_window.{key}"
+    if key not in section:
         return None
-    value = section["splitter_sizes"]
+    value = section[key]
     if not isinstance(value, list) or len(value) != 2:
         raise ConfigError(
             f"Config field {field_description} must be a list of two integers, got: {value!r}"
@@ -158,6 +170,7 @@ def _main_window_config(raw: dict) -> MainWindowConfig:
         width=_window_dimension(section, "width", "main_window.width", MainWindowConfig.width),
         height=_window_dimension(section, "height", "main_window.height", MainWindowConfig.height),
         splitter_sizes=_splitter_sizes(section),
+        tables_splitter_sizes=_splitter_sizes(section, "tables_splitter_sizes"),
     )
 
 
@@ -171,6 +184,18 @@ def _add_service_window_config(raw: dict) -> AddServiceWindowConfig:
     _validate_non_negative_number(refresh_interval, "add_service_window.refresh_interval_seconds")
 
     return AddServiceWindowConfig(refresh_interval_seconds=refresh_interval)
+
+
+def _add_process_window_config(raw: dict) -> AddProcessWindowConfig:
+    section = _section(raw, "add_process_window")
+
+    # 0 disables the dialog's auto-refresh, so this one may be zero.
+    refresh_interval = section.get(
+        "refresh_interval_seconds", AddProcessWindowConfig.refresh_interval_seconds
+    )
+    _validate_non_negative_number(refresh_interval, "add_process_window.refresh_interval_seconds")
+
+    return AddProcessWindowConfig(refresh_interval_seconds=refresh_interval)
 
 
 def _processes(raw: dict) -> List[ProcessConfig]:
@@ -276,6 +301,7 @@ def load_config(path: str) -> AppConfig:
         services=services,
         main_window=_main_window_config(raw),
         add_service_window=_add_service_window_config(raw),
+        add_process_window=_add_process_window_config(raw),
         processes=_processes(raw),
     )
 
@@ -345,7 +371,11 @@ def create_default_config(path: str) -> None:
         "add_service_window": {
             "refresh_interval_seconds": AddServiceWindowConfig.refresh_interval_seconds,
         },
+        "add_process_window": {
+            "refresh_interval_seconds": AddProcessWindowConfig.refresh_interval_seconds,
+        },
         "services": [],
+        "processes": [],
     })
 
 

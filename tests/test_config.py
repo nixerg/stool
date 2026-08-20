@@ -9,6 +9,7 @@ from config import (
     update_config_section,
     update_service_display_name,
     AddServiceWindowConfig,
+    AddProcessWindowConfig,
     ConfigError,
     AppConfig,
     MainWindowConfig,
@@ -897,3 +898,86 @@ def test_load_config_duplicate_process_path_ignores_case_and_separator(tmp_path)
 
     with pytest.raises(ConfigError, match="duplicate process path"):
         load_config(path)
+
+
+# -- add_process_window section and tables_splitter_sizes --
+
+
+def test_load_config_add_process_window_defaults(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+    })
+
+    assert load_config(path).add_process_window == AddProcessWindowConfig(
+        refresh_interval_seconds=10
+    )
+
+
+def test_load_config_add_process_window_zero_disables_refresh(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "add_process_window": {"refresh_interval_seconds": 0},
+    })
+
+    assert load_config(path).add_process_window.refresh_interval_seconds == 0
+
+
+def test_load_config_add_process_window_rejects_negative(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "add_process_window": {"refresh_interval_seconds": -1},
+    })
+
+    with pytest.raises(ConfigError, match="add_process_window.refresh_interval_seconds"):
+        load_config(path)
+
+
+def test_load_config_tables_splitter_sizes(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "main_window": {"tables_splitter_sizes": [300, 150]},
+    })
+
+    assert load_config(path).main_window.tables_splitter_sizes == [300, 150]
+
+
+def test_load_config_tables_splitter_sizes_absent_is_none(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+    })
+
+    assert load_config(path).main_window.tables_splitter_sizes is None
+
+
+def test_load_config_tables_splitter_sizes_rejects_wrong_length(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "main_window": {"tables_splitter_sizes": [300]},
+    })
+
+    with pytest.raises(ConfigError, match="main_window.tables_splitter_sizes"):
+        load_config(path)
+
+
+def test_create_default_config_includes_processes_and_window(tmp_path):
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    written = json.loads(open(path, encoding="utf-8").read())
+    assert written["processes"] == []
+    assert written["add_process_window"] == {"refresh_interval_seconds": 10}
+    # And it round-trips through the loader it was written for.
+    assert load_config(path).processes == []
