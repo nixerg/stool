@@ -15,6 +15,7 @@ from config import AppConfig, ServiceConfig
 from service_manager import ServiceInfo, ServiceStatus
 from controller import ActionResult
 from logger import QtLogEmitter
+from worker import PollResult
 
 
 @pytest.fixture(autouse=True)
@@ -1010,9 +1011,11 @@ def test_unchanged_splitter_position_does_not_rewrite_the_config(qtbot, tmp_path
     config_path = write_config_file(tmp_path)
     app_config = make_app_config()
     app_config.main_window.splitter_sizes = [444, 222]
+    app_config.main_window.tables_splitter_sizes = [300, 150]
     window = MainWindow(app_config, StubController(), QtLogEmitter(), config_path)
     qtbot.addWidget(window)
     monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
+    monkeypatch.setattr(window.tables_splitter, "sizes", lambda: [300, 150])
     before = open(config_path, encoding="utf-8").read()
 
     window.close()
@@ -1603,9 +1606,11 @@ def test_unchanged_window_size_does_not_rewrite_the_config(qtbot, tmp_path, monk
     config_path = write_config_file(tmp_path)
     app_config = make_app_config()
     app_config.main_window.splitter_sizes = [444, 222]
+    app_config.main_window.tables_splitter_sizes = [300, 150]
     window = MainWindow(app_config, StubController(), QtLogEmitter(), config_path)
     qtbot.addWidget(window)
     monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
+    monkeypatch.setattr(window.tables_splitter, "sizes", lambda: [300, 150])
     before = open(config_path, encoding="utf-8").read()
 
     window.close()
@@ -2375,3 +2380,59 @@ def test_a_poll_started_after_an_action_is_not_discarded(qtbot):
     # replaces the optimistic "Stopped" even though it disagrees with it.
     qtbot.waitUntil(lambda: pid_text(window, 0) == "9999", timeout=2000)
     assert window.table.item(0, _STATUS_COL).text() == "Running"
+
+
+# --- the process panel -------------------------------------------------------
+
+
+def test_process_table_is_left_alone_when_the_scan_failed(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    window._on_poll_finished(window._action_epoch, PollResult(services={}, processes=None))
+
+    # No crash, and the panel was never handed a grouping.
+    assert window.process_panel.table.rowCount() == 0
+
+
+def test_tables_splitter_sizes_are_saved_on_close(qtbot, tmp_path, monkeypatch):
+    """QSplitter rescales requested sizes to the height it actually has, so the
+    fixed values are read back through a patched sizes() rather than via
+    setSizes(), the same way the outer splitter's persistence tests do."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(
+        make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path)
+    )
+    qtbot.addWidget(window)
+    monkeypatch.setattr(window.tables_splitter, "sizes", lambda: [320, 180])
+
+    fields = window._changed_layout_fields()
+
+    assert fields["tables_splitter_sizes"] == [320, 180]
+
+
+def test_unchanged_tables_splitter_is_not_written(qtbot, tmp_path):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(
+        make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path)
+    )
+    qtbot.addWidget(window)
+    sizes = list(window.tables_splitter.sizes())
+    window._app_config.main_window.tables_splitter_sizes = sizes
+
+    assert "tables_splitter_sizes" not in window._changed_layout_fields()
+
+
+def test_service_bulk_run_leaves_process_controls_enabled(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    window._set_bulk_buttons_enabled(False)
+
+    assert window.process_panel.add_process_button.isEnabled() is True

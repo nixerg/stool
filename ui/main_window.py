@@ -35,7 +35,8 @@ from logger import QtLogEmitter
 from service_manager import ServiceInfo, ServiceStatus
 from ui.add_service_dialog import AddServiceDialog
 from ui.icons import ICON_BUTTON_STYLE, line_icon
-from worker import ActionWaitBridge, ActionWorker, PollWorker
+from ui.process_panel import ProcessPanel
+from worker import ActionWaitBridge, ActionWorker, PollResult, PollWorker
 
 # What each action leaves a service in when it succeeds. The row says so at
 # once rather than holding the pre-action status until a poll gets round to
@@ -83,6 +84,10 @@ _WORKER_SHUTDOWN_WAIT_MS = 3000
 
 # Proportions used for the table/log split when the config has no saved sizes.
 _DEFAULT_SPLIT_RATIO = (3, 1)
+
+# Services get the larger share: the list is usually longer, and processes are a
+# readout rather than something you act on row by row.
+_DEFAULT_TABLES_SPLIT_RATIO = (2, 1)
 
 # Square, because the buttons are frameless: the hover tint *is* the button as far
 # as the eye is concerned, and a wide flat rectangle around a square glyph reads as
@@ -150,6 +155,7 @@ class MainWindow(QMainWindow):
         controller: ServiceController,
         log_emitter: QtLogEmitter,
         config_path: str = "config.json",
+        process_controller=None,
         parent=None,
     ):
         super().__init__(parent)
@@ -159,6 +165,8 @@ class MainWindow(QMainWindow):
         self._app_config = app_config
         self._config_path = config_path
         self._controller = controller
+        # Stored before _build_ui(), which constructs the process panel from it.
+        self._process_controller = process_controller
         self._services = app_config.services
         self._busy_services: set = set()
         self._bulk_label = ""
@@ -184,6 +192,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._populate_table()
         self._restore_splitter_sizes(app_config.main_window.splitter_sizes)
+        self._restore_tables_splitter_sizes(app_config.main_window.tables_splitter_sizes)
         # An empty control list has nothing to act on in bulk.
         self._set_bulk_buttons_enabled(True)
 
@@ -258,12 +267,32 @@ class MainWindow(QMainWindow):
 
         # The buttons act on the table, so they share its pane and move with it
         # when the split is dragged.
-        table_pane = QWidget()
-        table_layout = QVBoxLayout(table_pane)
-        table_layout.setContentsMargins(0, 0, 0, 0)
-        table_layout.addWidget(self.table)
-        table_layout.addLayout(add_row)
-        table_layout.addLayout(bulk_row)
+        services_pane = QWidget()
+        services_layout = QVBoxLayout(services_pane)
+        services_layout.setContentsMargins(0, 0, 0, 0)
+        services_layout.addWidget(self.table)
+        services_layout.addLayout(add_row)
+        services_layout.addLayout(bulk_row)
+
+        self.process_panel = ProcessPanel(
+            self._process_controller,
+            self._app_config.processes,
+            self._config_path,
+            self._app_config.add_process_window.refresh_interval_seconds,
+        )
+        # An add, a removal or a kill all change what the next poll should read,
+        # and all of them make a poll still in flight stale.
+        self.process_panel.changed.connect(self._on_processes_changed)
+
+        # The two tables split the top pane between them; the outer splitter
+        # keeps meaning "tables above, log below", so main_window.splitter_sizes
+        # still means what it always did and old configs restore correctly.
+        self.tables_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.tables_splitter.addWidget(services_pane)
+        self.tables_splitter.addWidget(self.process_panel)
+        self.tables_splitter.setChildrenCollapsible(False)
+
+        table_pane = self.tables_splitter
 
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
@@ -314,6 +343,14 @@ class MainWindow(QMainWindow):
         total = max(self.height(), sum(_DEFAULT_SPLIT_RATIO))
         top = total * _DEFAULT_SPLIT_RATIO[0] // sum(_DEFAULT_SPLIT_RATIO)
         self.splitter.setSizes([top, total - top])
+
+    def _restore_tables_splitter_sizes(self, sizes: Optional[List[int]]) -> None:
+        if sizes is not None:
+            self.tables_splitter.setSizes(sizes)
+            return
+        total = max(self.height(), sum(_DEFAULT_TABLES_SPLIT_RATIO))
+        top = total * _DEFAULT_TABLES_SPLIT_RATIO[0] // sum(_DEFAULT_TABLES_SPLIT_RATIO)
+        self.tables_splitter.setSizes([top, total - top])
 
     def _icon(self, name: str) -> QIcon:
         """A row-button glyph in the palette's text colour, so the icons stay
@@ -532,6 +569,11 @@ class MainWindow(QMainWindow):
     def _append_log(self, line: str) -> None:
         self.log_view.appendPlainText(line)
 
+    def _on_processes_changed(self) -> None:
+        # Any poll still in flight read the machine before this change landed.
+        self._action_epoch += 1
+        self._start_poll()
+
     def _start_poll(self) -> None:
         # Guarded by a flag rather than isRunning(), the way the Add Service
         # dialog guards its loads: a QThread's reported state lags both ends of
@@ -545,7 +587,12 @@ class MainWindow(QMainWindow):
         self._polling = True
         self._poll_pending = False
 
-        worker = PollWorker(self._controller, self._services)
+        worker = PollWorker(
+            self._controller,
+            self._services,
+            self._process_controller,
+            self.process_panel.tracked(),
+        )
         # Captured now, so the result can be checked against the epoch in force
         # when the poll began rather than the one in force when it lands.
         epoch = self._action_epoch
@@ -636,7 +683,7 @@ class MainWindow(QMainWindow):
         self._render_pid(row, self._pids.get(name))
         self._render_status(row)
 
-    def _on_poll_finished(self, epoch: int, results: Dict[str, ServiceInfo]) -> None:
+    def _on_poll_finished(self, epoch: int, result: PollResult) -> None:
         self._polling = False
         if self._poll_pending:
             # Started before the staleness check below, so a discarded poll still
@@ -656,6 +703,12 @@ class MainWindow(QMainWindow):
         self._last_refresh = time.monotonic()
         self._update_refresh_age()
 
+        if result.processes is not None:
+            # None means the scan failed; the table keeps what it had rather than
+            # reporting every source as gone.
+            self.process_panel.apply_poll(result.processes)
+
+        results = result.services
         # Re-read the rows from the current service list: a removal may have landed
         # while this poll was in flight.
         for row, svc in enumerate(self._services):
@@ -899,6 +952,13 @@ class MainWindow(QMainWindow):
         if len(sizes) == 2 and all(size > 0 for size in sizes):
             if sizes != saved.splitter_sizes:
                 fields["splitter_sizes"] = sizes
+
+        tables_sizes = list(self.tables_splitter.sizes())
+        # A window closed before it was ever laid out reports zero-height panes;
+        # persisting that would write a config the app then refuses to load.
+        if len(tables_sizes) == 2 and all(size > 0 for size in tables_sizes):
+            if tables_sizes != saved.tables_splitter_sizes:
+                fields["tables_splitter_sizes"] = tables_sizes
 
         # A maximized window would otherwise save the size of the screen, and
         # reopen filling it without being maximized.
