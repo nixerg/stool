@@ -4,6 +4,8 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+from process_manager import normalized_path
+
 
 class ConfigError(Exception):
     pass
@@ -15,6 +17,15 @@ class ServiceConfig:
     display_name: str
     kill_timeout_seconds: Optional[float] = None
     start_timeout_seconds: Optional[float] = None
+
+
+@dataclass
+class ProcessConfig:
+    """An executable the user is watching. Identified by its path, because the
+    thing being tracked is the image, not any one process started from it."""
+
+    path: str
+    display_name: str
 
 
 @dataclass
@@ -30,6 +41,9 @@ class MainWindowConfig:
     # Heights of the table pane and the log pane, written back on close.
     # None means "no saved split yet"; the window picks its own proportions.
     splitter_sizes: Optional[List[int]] = None
+    # Heights of the services table and the processes table inside the top pane.
+    # None means "no saved split yet", as with splitter_sizes.
+    tables_splitter_sizes: Optional[List[int]] = None
 
 
 @dataclass
@@ -37,6 +51,14 @@ class AddServiceWindowConfig:
     """Settings owned by the Add Service window."""
 
     # How often the dialog re-enumerates installed services. 0 = off.
+    refresh_interval_seconds: float = 10
+
+
+@dataclass
+class AddProcessWindowConfig:
+    """Settings owned by the Add Process window."""
+
+    # How often the dialog re-enumerates running processes. 0 = off.
     refresh_interval_seconds: float = 10
 
 
@@ -52,6 +74,10 @@ class AppConfig:
     # leave either out entirely -- which is what lets a generated one stay minimal.
     main_window: MainWindowConfig = field(default_factory=MainWindowConfig)
     add_service_window: AddServiceWindowConfig = field(default_factory=AddServiceWindowConfig)
+    add_process_window: AddProcessWindowConfig = field(default_factory=AddProcessWindowConfig)
+    # Optional for the same reason the array is: a config predating this feature
+    # must still construct.
+    processes: List[ProcessConfig] = field(default_factory=list)
 
 
 _REQUIRED_TOP_LEVEL_FIELDS = ("kill_timeout_seconds", "log_file", "services")
@@ -97,14 +123,14 @@ def _window_dimension(section: dict, key: str, field_description: str, default: 
     return value
 
 
-def _splitter_sizes(section: dict) -> Optional[List[int]]:
-    """Parse the persisted pane heights. This value is written by the app itself,
-    but it is still validated: a hand-edited or truncated one would otherwise
-    reach QSplitter.setSizes() as garbage."""
-    field_description = "main_window.splitter_sizes"
-    if "splitter_sizes" not in section:
+def _splitter_sizes(section: dict, key: str = "splitter_sizes") -> Optional[List[int]]:
+    """Parse a persisted pair of pane heights. These values are written by the app
+    itself, but they are still validated: a hand-edited or truncated one would
+    otherwise reach QSplitter.setSizes() as garbage."""
+    field_description = f"main_window.{key}"
+    if key not in section:
         return None
-    value = section["splitter_sizes"]
+    value = section[key]
     if not isinstance(value, list) or len(value) != 2:
         raise ConfigError(
             f"Config field {field_description} must be a list of two integers, got: {value!r}"
@@ -144,6 +170,7 @@ def _main_window_config(raw: dict) -> MainWindowConfig:
         width=_window_dimension(section, "width", "main_window.width", MainWindowConfig.width),
         height=_window_dimension(section, "height", "main_window.height", MainWindowConfig.height),
         splitter_sizes=_splitter_sizes(section),
+        tables_splitter_sizes=_splitter_sizes(section, "tables_splitter_sizes"),
     )
 
 
@@ -157,6 +184,55 @@ def _add_service_window_config(raw: dict) -> AddServiceWindowConfig:
     _validate_non_negative_number(refresh_interval, "add_service_window.refresh_interval_seconds")
 
     return AddServiceWindowConfig(refresh_interval_seconds=refresh_interval)
+
+
+def _add_process_window_config(raw: dict) -> AddProcessWindowConfig:
+    section = _section(raw, "add_process_window")
+
+    # 0 disables the dialog's auto-refresh, so this one may be zero.
+    refresh_interval = section.get(
+        "refresh_interval_seconds", AddProcessWindowConfig.refresh_interval_seconds
+    )
+    _validate_non_negative_number(refresh_interval, "add_process_window.refresh_interval_seconds")
+
+    return AddProcessWindowConfig(refresh_interval_seconds=refresh_interval)
+
+
+def _processes(raw: dict) -> List[ProcessConfig]:
+    """Parse the optional `processes` array.
+
+    Optional, unlike `services`: every config written before processes existed
+    has no such key and must keep loading."""
+    if "processes" not in raw:
+        return []
+
+    entries = raw["processes"]
+    if not isinstance(entries, list):
+        raise ConfigError(f"Config field processes must be a list, got: {entries!r}")
+
+    processes = []
+    seen_paths = set()
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise ConfigError(f"Process at index {i} must be an object, got: {entry!r}")
+        if "path" not in entry:
+            raise ConfigError(f"Process at index {i} is missing required field: path")
+        path = entry["path"]
+        if not isinstance(path, str) or not path.strip():
+            raise ConfigError(f"Process at index {i} must have a non-empty path, got: {path!r}")
+
+        # Compared normalised so two spellings of one file cannot both be tracked
+        # and then fight over the same rows.
+        key = normalized_path(path)
+        if key in seen_paths:
+            raise ConfigError(f"Config lists duplicate process path: {path}")
+        seen_paths.add(key)
+
+        processes.append(ProcessConfig(
+            path=path,
+            display_name=entry.get("display_name") or os.path.basename(path),
+        ))
+    return processes
 
 
 def load_config(path: str) -> AppConfig:
@@ -225,6 +301,8 @@ def load_config(path: str) -> AppConfig:
         services=services,
         main_window=_main_window_config(raw),
         add_service_window=_add_service_window_config(raw),
+        add_process_window=_add_process_window_config(raw),
+        processes=_processes(raw),
     )
 
 
@@ -293,7 +371,11 @@ def create_default_config(path: str) -> None:
         "add_service_window": {
             "refresh_interval_seconds": AddServiceWindowConfig.refresh_interval_seconds,
         },
+        "add_process_window": {
+            "refresh_interval_seconds": AddProcessWindowConfig.refresh_interval_seconds,
+        },
         "services": [],
+        "processes": [],
     })
 
 
@@ -314,26 +396,43 @@ def _read_raw_config(path: str) -> dict:
         raise ConfigError(f"Could not read config file {path}: {exc}") from exc
 
 
-def append_services_to_config(path: str, services: List[ServiceConfig]) -> List[ServiceConfig]:
-    """Append services to the `services` array of an existing config file.
+def _array_for_write(raw: dict, array_key: str, optional: bool, message: str):
+    """The named array from a raw config document, ready to be edited.
 
-    Returns the services actually written; names already present are skipped."""
-    if not services:
+    `optional` covers `processes`, which a config predating it simply does not
+    have: absent means empty rather than malformed. `services` is required, so an
+    absent array there is a config error like any other."""
+    entries = raw.get(array_key)
+    if entries is None and optional:
+        return None
+    if not isinstance(entries, list):
+        raise ConfigError(message)
+    return entries
+
+
+def _append_to_array(path, array_key, items, to_entry, identity_of, plural, optional=False):
+    if not items:
         return []
 
     raw = _read_raw_config(path)
-    entries = raw.get("services")
-    if not isinstance(entries, list):
-        raise ConfigError("Config field services must be a list before services can be added")
+    entries = _array_for_write(
+        raw, array_key, optional,
+        f"Config field {array_key} must be a list before {plural} can be added",
+    )
+    if entries is None:
+        entries = []
+        raw[array_key] = entries
 
-    seen_names = {e.get("name") for e in entries if isinstance(e, dict)}
+    seen = {identity_of(e) for e in entries if isinstance(e, dict)}
     added = []
-    for svc in services:
-        if svc.name in seen_names:
+    for item in items:
+        entry = to_entry(item)
+        key = identity_of(entry)
+        if key in seen:
             continue
-        seen_names.add(svc.name)
-        entries.append(_service_to_entry(svc))
-        added.append(svc)
+        seen.add(key)
+        entries.append(entry)
+        added.append(item)
 
     if not added:
         return []
@@ -342,24 +441,64 @@ def append_services_to_config(path: str, services: List[ServiceConfig]) -> List[
     return added
 
 
+def _remove_from_array(path, array_key, matches, noun, optional=False):
+    raw = _read_raw_config(path)
+    entries = _array_for_write(
+        raw, array_key, optional,
+        f"Config field {array_key} must be a list before a {noun} can be removed",
+    )
+    if entries is None:
+        return False
+
+    remaining = [e for e in entries if not (isinstance(e, dict) and matches(e))]
+    if len(remaining) == len(entries):
+        return False
+
+    raw[array_key] = remaining
+    _write_json_atomically(path, raw)
+    return True
+
+
+def _update_entry_field(path, array_key, matches, field_name, value, noun, optional=False):
+    raw = _read_raw_config(path)
+    entries = _array_for_write(
+        raw, array_key, optional,
+        f"Config field {array_key} must be a list before a {noun} can be renamed",
+    )
+    if entries is None:
+        return False
+
+    for entry in entries:
+        if isinstance(entry, dict) and matches(entry):
+            entry[field_name] = value
+            _write_json_atomically(path, raw)
+            return True
+    return False
+
+
+def _service_identity(entry: dict):
+    return entry.get("name")
+
+
+def _service_matches(name: str):
+    return lambda entry: entry.get("name") == name
+
+
+def append_services_to_config(path: str, services: List[ServiceConfig]) -> List[ServiceConfig]:
+    """Append services to the `services` array of an existing config file.
+
+    Returns the services actually written; names already present are skipped."""
+    return _append_to_array(
+        path, "services", services, _service_to_entry, _service_identity, "services"
+    )
+
+
 def remove_service_from_config(path: str, name: str) -> bool:
     """Drop the entry with this service name from the `services` array.
 
     Returns True if an entry was removed, False if the name was not there — a
     service the user removed before it was ever persisted is not an error."""
-    raw = _read_raw_config(path)
-
-    entries = raw.get("services")
-    if not isinstance(entries, list):
-        raise ConfigError("Config field services must be a list before a service can be removed")
-
-    remaining = [e for e in entries if not (isinstance(e, dict) and e.get("name") == name)]
-    if len(remaining) == len(entries):
-        return False
-
-    raw["services"] = remaining
-    _write_json_atomically(path, raw)
-    return True
+    return _remove_from_array(path, "services", _service_matches(name), "service")
 
 
 def update_service_display_name(path: str, name: str, display_name: str) -> bool:
@@ -368,18 +507,44 @@ def update_service_display_name(path: str, name: str, display_name: str) -> bool
     Returns True if an entry was rewritten, False if the name was not there — the
     same tolerance remove_service_from_config has, for a service renamed before it
     was ever persisted."""
-    raw = _read_raw_config(path)
+    return _update_entry_field(
+        path, "services", _service_matches(name), "display_name", display_name, "service"
+    )
 
-    entries = raw.get("services")
-    if not isinstance(entries, list):
-        raise ConfigError("Config field services must be a list before a service can be renamed")
 
-    for entry in entries:
-        if isinstance(entry, dict) and entry.get("name") == name:
-            entry["display_name"] = display_name
-            _write_json_atomically(path, raw)
-            return True
-    return False
+def _process_to_entry(proc: ProcessConfig) -> dict:
+    return {"path": proc.path, "display_name": proc.display_name}
+
+
+def _process_identity(entry: dict) -> str:
+    return normalized_path(entry.get("path") or "")
+
+
+def _process_matches(process_path: str):
+    key = normalized_path(process_path)
+    return lambda entry: _process_identity(entry) == key
+
+
+def append_processes_to_config(path: str, processes: List[ProcessConfig]) -> List[ProcessConfig]:
+    """Append processes to the `processes` array, creating it if the config
+    predates the array. Paths already present — under any spelling — are skipped."""
+    return _append_to_array(
+        path, "processes", processes, _process_to_entry, _process_identity,
+        "processes", optional=True,
+    )
+
+
+def remove_process_from_config(path: str, process_path: str) -> bool:
+    return _remove_from_array(
+        path, "processes", _process_matches(process_path), "process", optional=True
+    )
+
+
+def update_process_display_name(path: str, process_path: str, display_name: str) -> bool:
+    return _update_entry_field(
+        path, "processes", _process_matches(process_path), "display_name", display_name,
+        "process", optional=True,
+    )
 
 
 def update_config_section(path: str, section: str, fields: dict) -> None:

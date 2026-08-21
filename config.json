@@ -1,5 +1,6 @@
 {
   "kill_timeout_seconds": 30,
+  "start_timeout_seconds": 30,
   "log_file": "service_control.log",
   "main_window": {
     "poll_interval_seconds": 2,

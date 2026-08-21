@@ -9,6 +9,8 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from config import ConfigError, create_default_config, load_config
 from controller import ServiceController
 from logger import setup_logging
+from process_controller import ProcessController
+from process_manager import PsutilProcessBackend
 from service_manager import WindowsServiceBackend
 from ui.main_window import MainWindow
 
@@ -126,7 +128,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         start_timeout=app_config.start_timeout_seconds,
     )
 
-    window = MainWindow(app_config, controller, log_emitter, config_path)
+    process_controller = ProcessController(PsutilProcessBackend(), logger)
+
+    window = MainWindow(
+        app_config, controller, log_emitter, config_path, process_controller
+    )
     window.show()
     return app.exec()
 

@@ -1,4 +1,5 @@
 import json
+import logging
 import sys
 import types
 
@@ -71,7 +72,7 @@ def test_main_skips_elevation_check_on_non_windows(monkeypatch, tmp_path):
             return 0
 
     class FakeWindow:
-        def __init__(self, app_config, controller, log_emitter, config_path):
+        def __init__(self, app_config, controller, log_emitter, config_path, process_controller=None):
             built["app_config"] = app_config
             built["config_path"] = config_path
 
@@ -96,7 +97,7 @@ def test_main_passes_the_config_path_to_the_window(monkeypatch, tmp_path):
     built = {}
 
     class RecordingWindow:
-        def __init__(self, app_config, controller, log_emitter, config_path):
+        def __init__(self, app_config, controller, log_emitter, config_path, process_controller=None):
             built["config_path"] = config_path
 
         def show(self):
@@ -119,7 +120,7 @@ class FakeApp:
 
 
 class FakeWindow:
-    def __init__(self, app_config, controller, log_emitter, config_path):
+    def __init__(self, app_config, controller, log_emitter, config_path, process_controller=None):
         pass
 
     def show(self):
@@ -364,7 +365,7 @@ def test_main_writes_a_default_config_when_the_default_path_is_missing(monkeypat
     built = {}
 
     class RecordingWindow(FakeWindow):
-        def __init__(self, app_config, controller, log_emitter, config_path):
+        def __init__(self, app_config, controller, log_emitter, config_path, process_controller=None):
             built["app_config"] = app_config
 
         def show(self):
@@ -389,7 +390,7 @@ def test_a_config_written_at_startup_is_the_one_the_window_is_given(monkeypatch,
     built = {}
 
     class RecordingWindow(FakeWindow):
-        def __init__(self, app_config, controller, log_emitter, config_path):
+        def __init__(self, app_config, controller, log_emitter, config_path, process_controller=None):
             built["config_path"] = config_path
 
         def show(self):
@@ -472,7 +473,7 @@ def test_main_falls_back_to_the_default_config_path(monkeypatch, tmp_path):
     built = {}
 
     class RecordingWindow(FakeWindow):
-        def __init__(self, app_config, controller, log_emitter, config_path):
+        def __init__(self, app_config, controller, log_emitter, config_path, process_controller=None):
             built["config_path"] = config_path
 
         def show(self):
@@ -502,3 +503,54 @@ def test_main_resolves_the_frozen_default_before_creating_it(monkeypatch, tmp_pa
 
     assert exit_code == 0
     assert (tmp_path / "config.json").is_file()
+
+
+def test_main_builds_a_process_controller(monkeypatch, tmp_path):
+    """The window is useless without one: every process row would stay blank."""
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    config_path = write_config(tmp_path, str(tmp_path / "app.log"))
+    built = {}
+
+    class RecordingWindow:
+        def __init__(self, app_config, controller, log_emitter, config_path,
+                     process_controller=None):
+            built["process_controller"] = process_controller
+
+        def show(self):
+            pass
+
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    monkeypatch.setattr("main.MainWindow", RecordingWindow)
+
+    main(["--config", str(config_path)])
+
+    # Typed, not merely non-None: ServiceController stores its logger on the same
+    # attribute name, so handing the window the wrong controller would otherwise
+    # satisfy both this test and the logger-identity one below.
+    from process_controller import ProcessController
+
+    assert isinstance(built["process_controller"], ProcessController)
+
+
+def test_process_controller_shares_the_service_logger(monkeypatch, tmp_path):
+    """Otherwise process log lines land in a logger the app's log view never reads."""
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    config_path = write_config(tmp_path, str(tmp_path / "app.log"))
+    built = {}
+
+    class RecordingWindow:
+        def __init__(self, app_config, controller, log_emitter, config_path,
+                     process_controller=None):
+            built["process_controller"] = process_controller
+
+        def show(self):
+            pass
+
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    monkeypatch.setattr("main.MainWindow", RecordingWindow)
+
+    main(["--config", str(config_path)])
+
+    assert built["process_controller"]._logger is logging.getLogger("service_control")

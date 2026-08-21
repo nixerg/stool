@@ -2,17 +2,22 @@ import json
 import pytest
 
 from config import (
+    append_processes_to_config,
     append_services_to_config,
     create_default_config,
     load_config,
+    remove_process_from_config,
     remove_service_from_config,
     update_config_section,
+    update_process_display_name,
     update_service_display_name,
     AddServiceWindowConfig,
+    AddProcessWindowConfig,
     ConfigError,
     AppConfig,
     MainWindowConfig,
     ServiceConfig,
+    ProcessConfig,
 )
 
 
@@ -806,3 +811,278 @@ def test_create_default_config_reports_a_directory_it_cannot_write_to(tmp_path):
 
     with pytest.raises(ConfigError, match="Could not write config file"):
         create_default_config(path)
+
+
+# -- processes array ---------------------------------------------------------
+
+
+def test_load_config_processes(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": [{"path": "C:\\Sim\\bin\\worker.exe", "display_name": "Sim Worker"}],
+    })
+
+    result = load_config(path)
+
+    assert result.processes == [
+        ProcessConfig(path="C:\\Sim\\bin\\worker.exe", display_name="Sim Worker")
+    ]
+
+
+def test_load_config_processes_absent_is_empty(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+    })
+
+    assert load_config(path).processes == []
+
+
+def test_load_config_process_display_name_defaults_to_basename(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": [{"path": "C:\\Sim\\bin\\worker.exe"}],
+    })
+
+    assert load_config(path).processes[0].display_name == "worker.exe"
+
+
+def test_load_config_process_missing_path(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": [{"display_name": "Nameless"}],
+    })
+
+    with pytest.raises(ConfigError, match="missing required field: path"):
+        load_config(path)
+
+
+def test_load_config_process_empty_path(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": [{"path": "   "}],
+    })
+
+    with pytest.raises(ConfigError, match="non-empty path"):
+        load_config(path)
+
+
+def test_load_config_processes_not_a_list(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": {"path": "C:\\w.exe"},
+    })
+
+    with pytest.raises(ConfigError, match="processes must be a list"):
+        load_config(path)
+
+
+def test_load_config_duplicate_process_path_ignores_case_and_separator(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": [
+            {"path": "C:\\Sim\\bin\\worker.exe"},
+            {"path": "c:/sim/bin/worker.exe"},
+        ],
+    })
+
+    with pytest.raises(ConfigError, match="duplicate process path"):
+        load_config(path)
+
+
+# -- add_process_window section and tables_splitter_sizes --
+
+
+def test_load_config_add_process_window_defaults(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+    })
+
+    assert load_config(path).add_process_window == AddProcessWindowConfig(
+        refresh_interval_seconds=10
+    )
+
+
+def test_load_config_add_process_window_zero_disables_refresh(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "add_process_window": {"refresh_interval_seconds": 0},
+    })
+
+    assert load_config(path).add_process_window.refresh_interval_seconds == 0
+
+
+def test_load_config_add_process_window_rejects_negative(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "add_process_window": {"refresh_interval_seconds": -1},
+    })
+
+    with pytest.raises(ConfigError, match="add_process_window.refresh_interval_seconds"):
+        load_config(path)
+
+
+def test_load_config_tables_splitter_sizes(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "main_window": {"tables_splitter_sizes": [300, 150]},
+    })
+
+    assert load_config(path).main_window.tables_splitter_sizes == [300, 150]
+
+
+def test_load_config_tables_splitter_sizes_absent_is_none(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+    })
+
+    assert load_config(path).main_window.tables_splitter_sizes is None
+
+
+def test_load_config_tables_splitter_sizes_rejects_wrong_length(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "main_window": {"tables_splitter_sizes": [300]},
+    })
+
+    with pytest.raises(ConfigError, match="main_window.tables_splitter_sizes"):
+        load_config(path)
+
+
+def test_create_default_config_includes_processes_and_window(tmp_path):
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    written = json.loads(open(path, encoding="utf-8").read())
+    assert written["processes"] == []
+    assert written["add_process_window"] == {"refresh_interval_seconds": 10}
+    # And it round-trips through the loader it was written for.
+    assert load_config(path).processes == []
+
+
+# -- process config write helpers --------------------------------------------
+
+
+def _config_with_processes(tmp_path, processes):
+    return write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": processes,
+    })
+
+
+def test_append_processes_to_config(tmp_path):
+    path = _config_with_processes(tmp_path, [])
+
+    added = append_processes_to_config(
+        path, [ProcessConfig(path="C:\\Sim\\bin\\worker.exe", display_name="Sim Worker")]
+    )
+
+    assert [p.path for p in added] == ["C:\\Sim\\bin\\worker.exe"]
+    assert load_config(path).processes[0].display_name == "Sim Worker"
+
+
+def test_append_processes_creates_a_missing_array(tmp_path):
+    """A config written before this feature has no processes key at all, and
+    adding the first process must not be a config error."""
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+    })
+
+    append_processes_to_config(path, [ProcessConfig(path="C:\\w.exe", display_name="w.exe")])
+
+    assert load_config(path).processes[0].path == "C:\\w.exe"
+
+
+def test_append_processes_skips_one_already_there_under_another_spelling(tmp_path):
+    path = _config_with_processes(tmp_path, [{"path": "C:\\Sim\\bin\\worker.exe"}])
+
+    added = append_processes_to_config(
+        path, [ProcessConfig(path="c:/sim/bin/worker.exe", display_name="Dup")]
+    )
+
+    assert added == []
+    assert len(load_config(path).processes) == 1
+
+
+def test_remove_process_from_config(tmp_path):
+    path = _config_with_processes(tmp_path, [
+        {"path": "C:\\Sim\\bin\\worker.exe"},
+        {"path": "C:\\Sim\\bin\\tracer.exe"},
+    ])
+
+    assert remove_process_from_config(path, "c:/sim/bin/worker.exe") is True
+    assert [p.path for p in load_config(path).processes] == ["C:\\Sim\\bin\\tracer.exe"]
+
+
+def test_remove_process_absent_is_not_an_error(tmp_path):
+    path = _config_with_processes(tmp_path, [])
+
+    assert remove_process_from_config(path, "C:\\nope.exe") is False
+
+
+def test_remove_process_when_array_missing(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+    })
+
+    assert remove_process_from_config(path, "C:\\nope.exe") is False
+
+
+def test_update_process_display_name(tmp_path):
+    path = _config_with_processes(tmp_path, [{"path": "C:\\Sim\\bin\\worker.exe"}])
+
+    assert update_process_display_name(path, "c:/sim/bin/worker.exe", "Renamed") is True
+    assert load_config(path).processes[0].display_name == "Renamed"
+
+
+def test_update_process_display_name_absent_is_not_an_error(tmp_path):
+    path = _config_with_processes(tmp_path, [])
+
+    assert update_process_display_name(path, "C:\\nope.exe", "X") is False
+
+
+def test_process_writes_preserve_unmodelled_keys(tmp_path):
+    path = write_config(tmp_path, {
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": [],
+        "something_we_do_not_model": {"keep": "me"},
+    })
+
+    append_processes_to_config(path, [ProcessConfig(path="C:\\w.exe", display_name="w.exe")])
+
+    written = json.loads(open(path, encoding="utf-8").read())
+    assert written["something_we_do_not_model"] == {"keep": "me"}

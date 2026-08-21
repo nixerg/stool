@@ -1,0 +1,355 @@
+import json
+import os
+
+import pytest
+
+QT_AVAILABLE = True
+try:
+    from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
+except Exception:
+    QT_AVAILABLE = False
+
+from config import ProcessConfig, load_config
+from process_manager import ProcessInfo, normalized_path
+
+
+@pytest.fixture(autouse=True)
+def _qapp():
+    if not QT_AVAILABLE:
+        pytest.skip("PySide6 not importable in this environment")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+_NAME_COL, _PID_COL, _STATUS_COL, _REMOVE_COL = 0, 1, 2, 3
+
+WORKER = "C:\\Sim\\bin\\worker.exe"
+TRACER = "C:\\Sim\\bin\\tracer.exe"
+WORKER_KEY = normalized_path(WORKER)
+TRACER_KEY = normalized_path(TRACER)
+
+
+class StubController:
+    def __init__(self):
+        self.killed = []
+
+    def kill(self, pid, label):
+        from controller import ActionResult
+
+        self.killed.append((pid, label))
+        return ActionResult(label, "kill", True, f"killed PID {pid}")
+
+    def list_running_processes(self):
+        return []
+
+
+def instance(pid, path=WORKER, create_time=0.0):
+    return ProcessInfo(
+        pid=pid, name=os.path.basename(path), path=path, create_time=create_time
+    )
+
+
+def make_panel(tmp_path, processes=None):
+    from ui.process_panel import ProcessPanel
+
+    if processes is None:
+        processes = [ProcessConfig(path=WORKER, display_name="Sim Worker")]
+    panel = ProcessPanel(
+        StubController(), list(processes), str(tmp_path / "config.json"), 0
+    )
+    # RULING R5: isVisible() is False for any widget whose window was never
+    # shown, and the trash-button tests below assert on it. Showing the panel
+    # is free under the offscreen platform.
+    panel.show()
+    return panel
+
+
+def row_texts(panel, row):
+    pid_widget = panel.table.cellWidget(row, _PID_COL)
+    return (
+        panel.table.item(row, _NAME_COL).text(),
+        pid_widget.findChild(QLabel, "pid_label").text(),
+        panel.table.item(row, _STATUS_COL).text(),
+    )
+
+
+def trash_visible(panel, row):
+    widget = panel.table.cellWidget(row, _REMOVE_COL)
+    return widget.findChild(QPushButton, "remove_button").isVisible()
+
+
+def test_a_tracked_source_with_nothing_running_shows_one_placeholder(tmp_path):
+    panel = make_panel(tmp_path)
+
+    panel.apply_poll({WORKER_KEY: []})
+
+    assert panel.table.rowCount() == 1
+    assert row_texts(panel, 0) == ("Sim Worker", "—", "Not exist")
+
+
+def test_one_instance_shows_one_row(tmp_path):
+    panel = make_panel(tmp_path)
+
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+
+    assert panel.table.rowCount() == 1
+    assert row_texts(panel, 0) == ("Sim Worker", "4812", "Running")
+
+
+def test_second_instance_appends_a_row_with_a_blank_name(tmp_path):
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0)]})
+
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+
+    assert panel.table.rowCount() == 2
+    assert row_texts(panel, 0) == ("Sim Worker", "4812", "Running")
+    assert row_texts(panel, 1) == ("", "5104", "Running")
+
+
+def test_only_the_first_row_of_a_group_carries_the_trash_button(tmp_path):
+    panel = make_panel(tmp_path)
+
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+
+    assert trash_visible(panel, 0) is True
+    assert trash_visible(panel, 1) is False
+
+
+def test_one_of_two_exiting_removes_only_that_row(tmp_path):
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    kept = panel.table.cellWidget(0, _PID_COL)
+
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0)]})
+
+    assert panel.table.rowCount() == 1
+    assert row_texts(panel, 0) == ("Sim Worker", "4812", "Running")
+    # The surviving row keeps its widgets: rebuilding every row every tick would
+    # destroy the cell widget under the pointer.
+    assert panel.table.cellWidget(0, _PID_COL) is kept
+
+
+def test_the_last_instance_exiting_leaves_the_row_as_a_placeholder(tmp_path):
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+
+    panel.apply_poll({WORKER_KEY: []})
+
+    assert panel.table.rowCount() == 1
+    assert row_texts(panel, 0) == ("Sim Worker", "—", "Not exist")
+
+
+def test_a_process_starting_reuses_the_placeholder_row(tmp_path):
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: []})
+
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+
+    assert panel.table.rowCount() == 1
+    assert row_texts(panel, 0) == ("Sim Worker", "4812", "Running")
+
+
+def test_the_oldest_exiting_hands_the_name_and_trash_to_the_next_row(tmp_path):
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+
+    panel.apply_poll({WORKER_KEY: [instance(5104, create_time=2.0)]})
+
+    assert panel.table.rowCount() == 1
+    assert row_texts(panel, 0) == ("Sim Worker", "5104", "Running")
+    assert trash_visible(panel, 0) is True
+
+
+def test_two_sources_are_grouped_in_config_order(tmp_path):
+    panel = make_panel(tmp_path, processes=[
+        ProcessConfig(path=WORKER, display_name="Sim Worker"),
+        ProcessConfig(path=TRACER, display_name="Tracer"),
+    ])
+
+    panel.apply_poll({
+        WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)],
+        TRACER_KEY: [instance(900, path=TRACER, create_time=3.0)],
+    })
+
+    assert [row_texts(panel, r)[0] for r in range(3)] == ["Sim Worker", "", "Tracer"]
+    assert [row_texts(panel, r)[1] for r in range(3)] == ["4812", "5104", "900"]
+
+
+def test_instances_are_ordered_by_create_time_not_pid(tmp_path):
+    """A restarted process can be handed a lower PID than one already running.
+    Ordering by PID would shuffle a row that did not change."""
+    panel = make_panel(tmp_path)
+
+    panel.apply_poll({WORKER_KEY: [instance(9000, create_time=1.0), instance(120, create_time=2.0)]})
+
+    assert [row_texts(panel, r)[1] for r in range(2)] == ["9000", "120"]
+
+
+def test_kill_button_is_disabled_on_a_placeholder(tmp_path):
+    panel = make_panel(tmp_path)
+
+    panel.apply_poll({WORKER_KEY: []})
+
+    pid_widget = panel.table.cellWidget(0, _PID_COL)
+    assert pid_widget.findChild(QPushButton, "kill_button").isEnabled() is False
+
+
+def test_tracked_returns_the_config_list(tmp_path):
+    panel = make_panel(tmp_path)
+
+    assert [p.path for p in panel.tracked()] == [WORKER]
+
+
+def write_config_file(tmp_path, processes):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "kill_timeout_seconds": 30,
+        "log_file": "service_control.log",
+        "services": [],
+        "processes": processes,
+    }))
+    return str(path)
+
+
+def make_panel_with_config(tmp_path, processes=None):
+    from ui.process_panel import ProcessPanel
+
+    if processes is None:
+        processes = [ProcessConfig(path=WORKER, display_name="Sim Worker")]
+    config_path = write_config_file(
+        tmp_path, [{"path": p.path, "display_name": p.display_name} for p in processes]
+    )
+    controller = StubController()
+    panel = ProcessPanel(controller, list(processes), config_path, 0)
+    return panel, controller, config_path
+
+
+def test_rename_writes_display_name_and_relabels_the_group(tmp_path, monkeypatch):
+    panel, _, config_path = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+
+    panel.table.item(0, _NAME_COL).setText("Renamed")
+
+    assert load_config(config_path).processes[0].display_name == "Renamed"
+    assert row_texts(panel, 0)[0] == "Renamed"
+    assert row_texts(panel, 1)[0] == ""
+
+
+def test_rename_to_empty_reverts(tmp_path):
+    panel, _, config_path = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+
+    panel.table.item(0, _NAME_COL).setText("   ")
+
+    assert row_texts(panel, 0)[0] == "Sim Worker"
+    assert load_config(config_path).processes[0].display_name == "Sim Worker"
+
+
+def test_remove_drops_the_whole_group_and_the_config_entry(tmp_path, monkeypatch):
+    panel, _, config_path = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+    )
+    fired = []
+    panel.changed.connect(lambda: fired.append(True))
+
+    panel._on_remove_clicked(WORKER_KEY)
+
+    assert panel.table.rowCount() == 0
+    assert load_config(config_path).processes == []
+    assert fired == [True]
+
+
+def test_remove_declined_changes_nothing(tmp_path, monkeypatch):
+    panel, _, config_path = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+
+    panel._on_remove_clicked(WORKER_KEY)
+
+    assert panel.table.rowCount() == 1
+    assert len(load_config(config_path).processes) == 1
+
+
+def test_kill_confirms_then_kills(tmp_path, monkeypatch):
+    panel, controller, _ = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+
+    panel._on_kill_clicked((WORKER_KEY, 4812))
+    for worker in list(panel._workers):
+        worker.wait(3000)
+
+    assert controller.killed == [(4812, "Sim Worker")]
+
+
+def test_wait_for_workers_drains_an_in_flight_kill(tmp_path, monkeypatch):
+    """The panel is a child widget and never gets a close event of its own, so
+    the window drains its kill threads through this. Dropping the last reference
+    to a running QThread aborts the process."""
+    panel, controller, _ = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+
+    panel._on_kill_clicked((WORKER_KEY, 4812))
+    panel.wait_for_workers(3000)
+
+    assert all(not worker.isRunning() for worker in panel._workers)
+    assert controller.killed == [(4812, "Sim Worker")]
+
+
+def test_kill_declined_kills_nothing(tmp_path, monkeypatch):
+    panel, controller, _ = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+
+    panel._on_kill_clicked((WORKER_KEY, 4812))
+
+    assert controller.killed == []
+
+
+def test_kill_does_nothing_if_the_pid_went_away_while_confirming(tmp_path, monkeypatch):
+    """The confirmation runs a nested event loop, so polls keep landing behind
+    it. If that process exited and the source respawned, the PID the user agreed
+    to kill may now be a different process."""
+    panel, controller, _ = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+
+    def confirm_and_repoll(*args, **kwargs):
+        panel.apply_poll({WORKER_KEY: [instance(5104)]})
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm_and_repoll)
+
+    panel._on_kill_clicked((WORKER_KEY, 4812))
+
+    # Asserted before draining, and on the worker list rather than on
+    # controller.killed: without this the guard could be deleted entirely and the
+    # test would still pass, because the kill thread has not appended yet.
+    assert panel._workers == []
+    for worker in list(panel._workers):
+        worker.wait(3000)
+    assert controller.killed == []
+
+
+def test_add_process_appends_and_persists(tmp_path):
+    panel, _, config_path = make_panel_with_config(tmp_path, processes=[])
+    fired = []
+    panel.changed.connect(lambda: fired.append(True))
+
+    panel._add_processes([ProcessConfig(path=TRACER, display_name="tracer.exe")])
+
+    assert [p.path for p in panel.tracked()] == [TRACER]
+    assert [p.path for p in load_config(config_path).processes] == [TRACER]
+    assert fired == [True]
+
+
+def test_add_process_skips_one_already_tracked(tmp_path):
+    panel, _, _ = make_panel_with_config(tmp_path)
+
+    panel._add_processes([ProcessConfig(path="c:/sim/bin/worker.exe", display_name="Dup")])
+
+    assert len(panel.tracked()) == 1

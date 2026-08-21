@@ -30,12 +30,13 @@ from config import (
     update_config_section,
     update_service_display_name,
 )
-from controller import ActionResult, ServiceController, StopPhase
+from controller import ActionResult, ServiceController, WaitPhase
 from logger import QtLogEmitter
-from service_manager import ServiceInfo, ServiceStatus
+from service_manager import ServiceStatus
 from ui.add_service_dialog import AddServiceDialog
 from ui.icons import ICON_BUTTON_STYLE, line_icon
-from worker import ActionWorker, PollWorker, StopWaitBridge
+from ui.process_panel import ProcessPanel
+from worker import ActionWaitBridge, ActionWorker, PollResult, PollWorker
 
 # What each action leaves a service in when it succeeds. The row says so at
 # once rather than holding the pre-action status until a poll gets round to
@@ -62,8 +63,17 @@ _NAME_COL, _PID_COL, _STATUS_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1, 2, 3, 4
 _BULK_LABELS = {"stop": "Stop All", "start": "Start All", "restart": "Restart All"}
 
 _WAIT_LABELS = {
-    StopPhase.GRACEFUL.value: "Stopping",
-    StopPhase.AFTER_KILL.value: "Killed, waiting",
+    WaitPhase.GRACEFUL.value: "Stopping",
+    WaitPhase.AFTER_KILL.value: "Killed, waiting",
+    WaitPhase.STARTING.value: "Starting",
+}
+
+# A wait renders in the colour of the state it is heading for, so a restart's
+# row does not swing between two different in-between colours.
+_WAIT_COLORS = {
+    WaitPhase.GRACEFUL.value: ServiceStatus.STOP_PENDING,
+    WaitPhase.AFTER_KILL.value: ServiceStatus.STOP_PENDING,
+    WaitPhase.STARTING.value: ServiceStatus.START_PENDING,
 }
 
 _KILL_TOOLTIP = "Kill this service's process"
@@ -74,6 +84,10 @@ _WORKER_SHUTDOWN_WAIT_MS = 3000
 
 # Proportions used for the table/log split when the config has no saved sizes.
 _DEFAULT_SPLIT_RATIO = (3, 1)
+
+# Services get the larger share: the list is usually longer, and processes are a
+# readout rather than something you act on row by row.
+_DEFAULT_TABLES_SPLIT_RATIO = (2, 1)
 
 # Square, because the buttons are frameless: the hover tint *is* the button as far
 # as the eye is concerned, and a wide flat rectangle around a square glyph reads as
@@ -141,6 +155,7 @@ class MainWindow(QMainWindow):
         controller: ServiceController,
         log_emitter: QtLogEmitter,
         config_path: str = "config.json",
+        process_controller=None,
         parent=None,
     ):
         super().__init__(parent)
@@ -150,6 +165,8 @@ class MainWindow(QMainWindow):
         self._app_config = app_config
         self._config_path = config_path
         self._controller = controller
+        # Stored before _build_ui(), which constructs the process panel from it.
+        self._process_controller = process_controller
         self._services = app_config.services
         self._busy_services: set = set()
         self._bulk_label = ""
@@ -157,8 +174,8 @@ class MainWindow(QMainWindow):
         self._pids: Dict[str, Optional[int]] = {}
         # Service name to the bridge carrying its action's waits, and to the
         # (phase, deadline) of any wait currently running on it.
-        self._stop_waits: Dict[str, StopWaitBridge] = {}
-        self._stop_deadlines: Dict[str, Tuple[str, float]] = {}
+        self._action_waits: Dict[str, ActionWaitBridge] = {}
+        self._action_deadlines: Dict[str, Tuple[str, float]] = {}
         self._last_status: Dict[str, ServiceStatus] = {}
         self._last_refresh: Optional[float] = None
         # Bumped every time an action finishes. A poll started under an earlier
@@ -175,6 +192,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._populate_table()
         self._restore_splitter_sizes(app_config.main_window.splitter_sizes)
+        self._restore_tables_splitter_sizes(app_config.main_window.tables_splitter_sizes)
         # An empty control list has nothing to act on in bulk.
         self._set_bulk_buttons_enabled(True)
 
@@ -249,12 +267,32 @@ class MainWindow(QMainWindow):
 
         # The buttons act on the table, so they share its pane and move with it
         # when the split is dragged.
-        table_pane = QWidget()
-        table_layout = QVBoxLayout(table_pane)
-        table_layout.setContentsMargins(0, 0, 0, 0)
-        table_layout.addWidget(self.table)
-        table_layout.addLayout(add_row)
-        table_layout.addLayout(bulk_row)
+        services_pane = QWidget()
+        services_layout = QVBoxLayout(services_pane)
+        services_layout.setContentsMargins(0, 0, 0, 0)
+        services_layout.addWidget(self.table)
+        services_layout.addLayout(add_row)
+        services_layout.addLayout(bulk_row)
+
+        self.process_panel = ProcessPanel(
+            self._process_controller,
+            self._app_config.processes,
+            self._config_path,
+            self._app_config.add_process_window.refresh_interval_seconds,
+        )
+        # An add, a removal or a kill all change what the next poll should read,
+        # and all of them make a poll still in flight stale.
+        self.process_panel.changed.connect(self._on_processes_changed)
+
+        # The two tables split the top pane between them; the outer splitter
+        # keeps meaning "tables above, log below", so main_window.splitter_sizes
+        # still means what it always did and old configs restore correctly.
+        self.tables_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.tables_splitter.addWidget(services_pane)
+        self.tables_splitter.addWidget(self.process_panel)
+        self.tables_splitter.setChildrenCollapsible(False)
+
+        table_pane = self.tables_splitter
 
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
@@ -305,6 +343,14 @@ class MainWindow(QMainWindow):
         total = max(self.height(), sum(_DEFAULT_SPLIT_RATIO))
         top = total * _DEFAULT_SPLIT_RATIO[0] // sum(_DEFAULT_SPLIT_RATIO)
         self.splitter.setSizes([top, total - top])
+
+    def _restore_tables_splitter_sizes(self, sizes: Optional[List[int]]) -> None:
+        if sizes is not None:
+            self.tables_splitter.setSizes(sizes)
+            return
+        total = max(self.height(), sum(_DEFAULT_TABLES_SPLIT_RATIO))
+        top = total * _DEFAULT_TABLES_SPLIT_RATIO[0] // sum(_DEFAULT_TABLES_SPLIT_RATIO)
+        self.tables_splitter.setSizes([top, total - top])
 
     def _icon(self, name: str) -> QIcon:
         """A row-button glyph in the palette's text colour, so the icons stay
@@ -480,8 +526,8 @@ class MainWindow(QMainWindow):
         needs one point that knows the whole set."""
         self._pids.pop(name, None)
         self._last_status.pop(name, None)
-        self._stop_waits.pop(name, None)
-        self._stop_deadlines.pop(name, None)
+        self._action_waits.pop(name, None)
+        self._action_deadlines.pop(name, None)
         self._busy_services.discard(name)
 
     def _on_remove_clicked(self, svc: ServiceConfig) -> None:
@@ -523,6 +569,11 @@ class MainWindow(QMainWindow):
     def _append_log(self, line: str) -> None:
         self.log_view.appendPlainText(line)
 
+    def _on_processes_changed(self) -> None:
+        # Any poll still in flight read the machine before this change landed.
+        self._action_epoch += 1
+        self._start_poll()
+
     def _start_poll(self) -> None:
         # Guarded by a flag rather than isRunning(), the way the Add Service
         # dialog guards its loads: a QThread's reported state lags both ends of
@@ -536,7 +587,12 @@ class MainWindow(QMainWindow):
         self._polling = True
         self._poll_pending = False
 
-        worker = PollWorker(self._controller, self._services)
+        worker = PollWorker(
+            self._controller,
+            self._services,
+            self._process_controller,
+            self.process_panel.tracked(),
+        )
         # Captured now, so the result can be checked against the epoch in force
         # when the poll began rather than the one in force when it lands.
         epoch = self._action_epoch
@@ -555,7 +611,7 @@ class MainWindow(QMainWindow):
 
     def _on_tick(self) -> None:
         self._update_refresh_age()
-        for name in list(self._stop_deadlines):
+        for name in list(self._action_deadlines):
             row = self._row_of(name)
             if row is not None:
                 self._render_status(row)
@@ -580,12 +636,12 @@ class MainWindow(QMainWindow):
             return
         name = self._services[row].name
 
-        pending = self._stop_deadlines.get(name)
+        pending = self._action_deadlines.get(name)
         if pending is not None:
             phase, deadline = pending
             remaining = max(0, int(round(deadline - time.monotonic())))
             item.setText(f"{_WAIT_LABELS[phase]}… {remaining}s")
-            item.setForeground(_STATUS_COLORS[ServiceStatus.STOP_PENDING])
+            item.setForeground(_STATUS_COLORS[_WAIT_COLORS[phase]])
             return
 
         status = self._last_status.get(name)
@@ -615,6 +671,11 @@ class MainWindow(QMainWindow):
             # A stopped service has no process. Leaving the old PID on the row
             # would also leave the kill button armed against one that is gone.
             self._pids[name] = None
+        elif result.pid is not None:
+            # The action confirmed the service running and read its PID doing so.
+            # Without this the row reads Running beside an empty PID column --
+            # and a dead ✕ -- until the next poll asks the SCM the same question.
+            self._pids[name] = result.pid
 
         row = self._row_of(name)
         if row is None:
@@ -622,7 +683,7 @@ class MainWindow(QMainWindow):
         self._render_pid(row, self._pids.get(name))
         self._render_status(row)
 
-    def _on_poll_finished(self, epoch: int, results: Dict[str, ServiceInfo]) -> None:
+    def _on_poll_finished(self, epoch: int, result: PollResult) -> None:
         self._polling = False
         if self._poll_pending:
             # Started before the staleness check below, so a discarded poll still
@@ -642,6 +703,12 @@ class MainWindow(QMainWindow):
         self._last_refresh = time.monotonic()
         self._update_refresh_age()
 
+        if result.processes is not None:
+            # None means the scan failed; the table keeps what it had rather than
+            # reporting every source as gone.
+            self.process_panel.apply_poll(result.processes)
+
+        results = result.services
         # Re-read the rows from the current service list: a removal may have landed
         # while this poll was in flight.
         for row, svc in enumerate(self._services):
@@ -668,18 +735,29 @@ class MainWindow(QMainWindow):
             has_pid = row < len(self._services) and self._pids.get(self._services[row].name) is not None
             kill_button.setEnabled(enabled and has_pid)
 
-    def _new_stop_wait(self, service_names: List[str]) -> StopWaitBridge:
+    def _new_action_wait(self, service_names: List[str]) -> ActionWaitBridge:
         """One bridge per action, registered against every service that action
         may wait on, so the kill button can find it from the row."""
-        bridge = StopWaitBridge(self)
+        bridge = ActionWaitBridge(self)
         bridge.wait_started.connect(self._on_wait_started)
         bridge.wait_ended.connect(self._on_wait_ended)
+        bridge.service_finished.connect(self._on_service_finished)
         for name in service_names:
-            self._stop_waits[name] = bridge
+            self._action_waits[name] = bridge
         return bridge
 
+    def _on_service_finished(self, result: ActionResult) -> None:
+        """One service of a bulk run is done — put what it achieved on its row now.
+
+        Held back until the whole batch finishes, a service restarted first would
+        read Stopped, the status its own stop left behind, for the rest of the
+        run."""
+        # Any poll still in flight read this service before its action landed.
+        self._action_epoch += 1
+        self._apply_action_outcome(result)
+
     def _on_wait_started(self, service_name: str, phase: str, seconds: float) -> None:
-        self._stop_deadlines[service_name] = (phase, time.monotonic() + seconds)
+        self._action_deadlines[service_name] = (phase, time.monotonic() + seconds)
         row = self._row_of(service_name)
         if row is None:
             return
@@ -689,12 +767,12 @@ class MainWindow(QMainWindow):
             return
         # Only the graceful wait can be cut short: once the process is killed
         # there is nothing left to skip ahead to.
-        interruptible = phase == StopPhase.GRACEFUL.value
+        interruptible = phase == WaitPhase.GRACEFUL.value
         button.setEnabled(interruptible)
         button.setToolTip(_KILL_NOW_TOOLTIP if interruptible else _KILL_TOOLTIP)
 
     def _on_wait_ended(self, service_name: str) -> None:
-        self._stop_deadlines.pop(service_name, None)
+        self._action_deadlines.pop(service_name, None)
         row = self._row_of(service_name)
         if row is None:
             return
@@ -706,12 +784,12 @@ class MainWindow(QMainWindow):
             button.setToolTip(_KILL_TOOLTIP)
 
     def _on_kill_clicked(self, svc: ServiceConfig) -> None:
-        pending = self._stop_deadlines.get(svc.name)
-        if pending is not None and pending[0] == StopPhase.GRACEFUL.value:
+        pending = self._action_deadlines.get(svc.name)
+        if pending is not None and pending[0] == WaitPhase.GRACEFUL.value:
             # A stop is already waiting this service out and will force-kill it
             # when the timeout expires. This only brings that forward, so there
             # is nothing to confirm and no second action to start.
-            bridge = self._stop_waits.get(svc.name)
+            bridge = self._action_waits.get(svc.name)
             if bridge is not None:
                 bridge.cancel()
             return
@@ -744,10 +822,10 @@ class MainWindow(QMainWindow):
         self._start_row_action(svc, lambda: self._controller.kill_service_process(svc, pid))
 
     def _on_row_action_clicked(self, svc: ServiceConfig, action: str) -> None:
-        wait = self._new_stop_wait([svc.name])
+        wait = self._new_action_wait([svc.name])
         action_func = {
             "stop": lambda: self._controller.stop_service(svc, wait),
-            "start": lambda: self._controller.start_service(svc),
+            "start": lambda: self._controller.start_service(svc, wait),
             "restart": lambda: self._controller.restart_service(svc, wait),
         }[action]
         self._start_row_action(svc, action_func)
@@ -773,8 +851,8 @@ class MainWindow(QMainWindow):
         self._busy_services.discard(svc.name)
         # Both are normally cleared by wait_ended; clearing again here means a
         # wait that never reports its end cannot pin the row's status forever.
-        self._stop_waits.pop(svc.name, None)
-        self._stop_deadlines.pop(svc.name, None)
+        self._action_waits.pop(svc.name, None)
+        self._action_deadlines.pop(svc.name, None)
         # Any poll still in flight read this service before the action landed.
         self._action_epoch += 1
         # After the deadline is cleared, so the outcome is not painted over by a
@@ -808,10 +886,10 @@ class MainWindow(QMainWindow):
 
         self._set_bulk_buttons_enabled(False)
 
-        wait = self._new_stop_wait([svc.name for svc in self._services])
+        wait = self._new_action_wait([svc.name for svc in self._services])
         action_func = {
             "stop": lambda: self._controller.stop_all(self._services, wait),
-            "start": lambda: self._controller.start_all(self._services),
+            "start": lambda: self._controller.start_all(self._services, wait),
             "restart": lambda: self._controller.restart_all(self._services, wait),
         }[action]
 
@@ -851,8 +929,8 @@ class MainWindow(QMainWindow):
                 f"{self._bulk_label}: {succeeded} succeeded, {len(results) - succeeded} failed"
             )
         self._busy_services.clear()
-        self._stop_waits.clear()
-        self._stop_deadlines.clear()
+        self._action_waits.clear()
+        self._action_deadlines.clear()
         self._action_epoch += 1
         if not isinstance(results, Exception):
             for result in results:
@@ -874,6 +952,13 @@ class MainWindow(QMainWindow):
         if len(sizes) == 2 and all(size > 0 for size in sizes):
             if sizes != saved.splitter_sizes:
                 fields["splitter_sizes"] = sizes
+
+        tables_sizes = list(self.tables_splitter.sizes())
+        # A window closed before it was ever laid out reports zero-height panes;
+        # persisting that would write a config the app then refuses to load.
+        if len(tables_sizes) == 2 and all(size > 0 for size in tables_sizes):
+            if tables_sizes != saved.tables_splitter_sizes:
+                fields["tables_splitter_sizes"] = tables_sizes
 
         # A maximized window would otherwise save the size of the screen, and
         # reopen filling it without being maximized.
@@ -911,5 +996,8 @@ class MainWindow(QMainWindow):
         for worker in list(self._workers):
             if worker.isRunning():
                 worker.wait(_WORKER_SHUTDOWN_WAIT_MS)
+        # The panel keeps its own kill threads, and being a child widget it never
+        # gets a close event of its own to drain them on.
+        self.process_panel.wait_for_workers(_WORKER_SHUTDOWN_WAIT_MS)
         self._save_window_layout()
         event.accept()

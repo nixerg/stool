@@ -13,6 +13,11 @@ Under the table, a readout shows how old the status and PID readings are. A row
 updates the moment its action finishes rather than at the next poll, so a stop
 shows as stopped straight away; the poll that follows confirms it.
 
+Under the services table sits a second one, for ordinary processes — anything
+you can point at an `.exe` for, with no Windows service behind it. The two share
+the top pane and are separated by their own divider, which the window remembers
+alongside the others.
+
 Under the log, **Clear** empties the view — the log file itself is never touched.
 
 ## Requirements
@@ -30,8 +35,8 @@ pip install -r requirements.txt
 
 Edit `config.json` to list the services you want to control. Settings that
 belong to a particular window live in that window's own section, so the two
-intervals — how often the table re-reads status, and how often the Add Service
-dialog re-scans the machine — cannot be mistaken for each other:
+intervals — how often the tables re-read status, and how often each Add dialog
+re-scans the machine — cannot be mistaken for each other:
 
 ```json
 {
@@ -41,13 +46,20 @@ dialog re-scans the machine — cannot be mistaken for each other:
     "poll_interval_seconds": 2,
     "width": 1108,
     "height": 754,
-    "splitter_sizes": [375, 356]
+    "splitter_sizes": [375, 356],
+    "tables_splitter_sizes": [220, 155]
   },
   "add_service_window": {
     "refresh_interval_seconds": 10
   },
+  "add_process_window": {
+    "refresh_interval_seconds": 10
+  },
   "services": [
     { "name": "Spooler", "display_name": "Print Spooler" }
+  ],
+  "processes": [
+    { "path": "C:\\Program Files\\Git\\git-bash.exe", "display_name": "Git Bash" }
   ]
 }
 ```
@@ -60,6 +72,13 @@ an empty `services` array — add services from the app rather than by hand.
 `services` lists what you control: `name` is the actual Windows service name,
 `display_name` is optional. `kill_timeout_seconds` is in seconds and can be
 overridden per-service.
+
+`processes` lists the executables you watch: `path` is the full path to the
+`.exe` and is required, `display_name` is optional and falls back to the file
+name. The whole array is optional — a config written before processes existed
+loads unchanged and simply shows an empty process table. Two spellings of the
+same file are rejected rather than tracked twice, since both would then fight
+over the same rows.
 
 `start_timeout_seconds` is how long a start may take to show as running before
 the app calls it failed. Optional, defaults to 30, and overridable per-service —
@@ -84,6 +103,10 @@ writes it when you close the window, so you don't normally set it by hand; delet
 it to go back to the default proportions. It is saved in the same write as the
 window size, and nothing is written at all if you did not resize anything.
 
+`tables_splitter_sizes` does the same for the divider inside the top pane —
+the heights of the services table and the processes table. Optional, written
+back on close like the others, and deleted to return to the default split.
+
 ### `add_service_window`
 
 Optional, as is every key in it.
@@ -91,6 +114,15 @@ Optional, as is every key in it.
 `refresh_interval_seconds` is how often the Add Service dialog re-scans the
 machine for installed services. Defaults to 10; set it to 0 to turn auto-refresh
 off and refresh only on demand.
+
+### `add_process_window`
+
+Optional, as is every key in it.
+
+`refresh_interval_seconds` is how often the Add Process dialog re-enumerates the
+running processes. Defaults to 10; set it to 0 to turn auto-refresh off and
+refresh only on demand. It is a separate setting from the Add Service dialog's
+because the two scan different things at different costs.
 
 ## Adding services from the app
 
@@ -130,7 +162,25 @@ to skip at that point, so ✕ is disabled until the stop finishes.
 
 Each of **Stop All**, **Start All** and **Restart All** brackets its log lines
 with a header and a summary, so you can see which lines belong to the last
-command.
+command. All three act on services only: tracked processes are left alone, and
+the count in the confirmation and the summary line count services, not rows in
+the process table.
+
+## Starting and restarting a service
+
+**Start** shows `Starting…` with a countdown of `start_timeout_seconds` while it
+waits for the service to come up, and reports a failure if it never does. The new
+PID appears at the same moment as `Running`: the query that confirms the service
+is up is the one that reads it, so the row never shows a running service with an
+empty PID column.
+
+**Restart** stops the service and starts it again without pausing in between, so
+the row runs `Stopping…` straight into `Starting…` and never rests on `Stopped`.
+A row that did rest on `Stopped` would read as a restart that took the service
+down and left it there.
+
+During **Restart All** each service's row is updated the moment that service is
+done, rather than the whole batch's rows changing together at the end.
 
 ## Renaming services in the list
 
@@ -152,6 +202,70 @@ that service has an action in flight or a bulk action is running, since a worker
 reporting back into a row that no longer exists would be a bug waiting to happen.
 Removing every service is allowed: the list can be empty, and **+ Add Service**
 is how you fill it again.
+
+## Watching processes
+
+The second table watches executables rather than services. What you track is the
+`.exe` itself, identified by its full path — not any one process started from it,
+because the process you meant is gone the next time it restarts and its PID is
+somebody else's by then.
+
+One source therefore shows as many rows as it has running instances, oldest
+first, since they are ordered by start time. A source with nothing running does
+not disappear: it keeps a single row reading `Not exist`, so a program you are
+watching precisely because it should be up is still visible when it is not. An
+instance exiting removes its row, the last one exiting leaves the placeholder,
+and a new instance takes the placeholder's place.
+
+Only the group's first row carries the source-level things — the name, the trash
+button, and the double-click rename. The rows below it show a blank name, which
+is what makes the grouping readable without a separator, and their PID and kill
+button are their own.
+
+Renaming works as it does for services: double-click the name, and the new label
+is written back to the config as `display_name`. It changes nothing about which
+executable is watched. The trash button removes the source from the list after a
+confirmation, and leaves every running instance of it running.
+
+## Adding processes from the app
+
+**+ Add Process** under the process table opens a dialog listing every process
+running on the machine, one row per process, with its name, PID and path.
+
+What it adds, though, is the *executable*. Pressing **Add all** over fourteen
+`chrome.exe` rows adds one entry, not fourteen — the fourteen rows are fourteen
+instances of one thing to watch, and once it is added they come back as fourteen
+rows in the process table. **Add** adds the executable behind the selected row.
+
+Processes whose path Windows will not disclose are listed greyed out and cannot
+be added: a process the app cannot identify is one it cannot track, since the
+path is the identity. They are shown rather than hidden so that "where is the
+process I can see in Task Manager?" has an answer. Executables already in your
+list are greyed out for the same reason a service already tracked is.
+
+The filter box narrows the list by process name or path; the ✕ at the end of a
+row hides it until the dialog is reopened; **Refresh** re-scans immediately; and
+Esc clears the selection rather than closing the dialog, exactly as in the Add
+Service dialog. Added processes are appended to the `processes` array in the
+config file the app was started with, and if that file cannot be written the app
+says so and keeps them for the current session only.
+
+## Killing a process
+
+The ✕ beside a PID ends that process immediately, after a confirmation. There is
+no graceful request first and no countdown: the app watches the process directly,
+so there is nothing to wait for the way there is with a service.
+
+The `svchost.exe` refusal described under [⚠️ Force-kill
+safety](#️-force-kill-safety) does **not** apply here. That guard exists because
+stopping a service can force-kill a process you never named, taking unrelated
+services down with it. Here you named the process, so it is killed. Expect it to
+lose whatever it was in the middle of.
+
+If a poll lands while the confirmation is still on screen and shows that the
+process has gone, the app refuses the kill and says so in the log: the PID may
+belong to something else by then. That check is only as fresh as the last poll,
+so it narrows the window rather than closing it.
 
 ## Run
 
@@ -187,6 +301,9 @@ service](#stopping-a-service).) It is enabled only while a PID is known,
 and it honours the same `svchost.exe` refusal — confirming a kill does not
 override that guard, since the services that would be taken down are not the one
 being killed. Expect the service to lose whatever it was in the middle of.
+
+None of this covers the process table's kill button, which ends the process you
+named with no such refusal — see [Killing a process](#killing-a-process).
 
 ## Building a standalone exe
 
