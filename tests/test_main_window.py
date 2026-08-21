@@ -297,6 +297,31 @@ def test_actions_column_resizes_to_contents(qtbot):
     assert window.table.horizontalHeader().sectionResizeMode(3) == QHeaderView.ResizeMode.ResizeToContents
 
 
+def test_the_table_elides_rather_than_wrapping(qtbot):
+    """A long service name would otherwise wrap and show only its first word."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.table.wordWrap() is False
+
+
+def test_the_text_columns_are_draggable(qtbot):
+    """PID and Status used to be Fixed and ResizeToContents, neither of which has
+    a drag handle -- so the only way to give the service name more room was to
+    widen the window."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    header = window.table.horizontalHeader()
+
+    assert header.sectionResizeMode(_PID_COL) == QHeaderView.ResizeMode.Interactive
+    assert header.sectionResizeMode(_STATUS_COL) == QHeaderView.ResizeMode.Interactive
+    assert header.sectionResizeMode(_NAME_COL) == QHeaderView.ResizeMode.Stretch
+
+
 def test_status_column_color_matches_status(qtbot):
     from ui.main_window import MainWindow
     from ui.main_window import _STATUS_COLORS
@@ -2554,3 +2579,45 @@ def test_service_bulk_run_leaves_process_controls_enabled(qtbot):
     window._set_bulk_buttons_enabled(False)
 
     assert window.process_panel.add_process_button.isEnabled() is True
+
+
+def test_the_services_section_is_captioned_above_its_table(qtbot, tmp_path):
+    from PySide6.QtWidgets import QLabel
+
+    window, _, _ = make_window_with_process(qtbot, tmp_path, [])
+
+    services_pane = window.tables_splitter.widget(0)
+    heading = services_pane.findChild(QLabel, "section_heading")
+    assert heading.text() == "Services"
+    layout = services_pane.layout()
+    assert layout.indexOf(heading) < layout.indexOf(window.table)
+
+
+def test_the_handle_between_the_tables_is_wide_enough_to_carry_a_rule(qtbot, tmp_path):
+    """Qt's default handle is a few pixels of empty space, which reads as padding
+    inside one table rather than as the boundary between two."""
+    from ui.main_window import _TABLES_RULE_GAP
+
+    window, _, _ = make_window_with_process(qtbot, tmp_path, [])
+
+    assert window.tables_splitter.handleWidth() == _TABLES_RULE_GAP
+    # Margin, border and interior stack, so the band the user can grab is taller
+    # than the handle width asked for.
+    assert window.tables_splitter.handle(1).height() > _TABLES_RULE_GAP
+    assert "QSplitter::handle:vertical" in window.tables_splitter.styleSheet()
+
+
+def test_the_rule_is_a_colour_the_theme_can_see(qtbot, tmp_path):
+    """Pinned greys are the failure mode here: the same line that separates the
+    tables in a light theme is invisible in a dark one."""
+    from PySide6.QtGui import QColor, QPalette
+    from ui.main_window import _splitter_style
+
+    light = QPalette()
+    light.setColor(QPalette.ColorRole.Base, QColor("white"))
+    light.setColor(QPalette.ColorRole.Text, QColor("black"))
+    dark = QPalette()
+    dark.setColor(QPalette.ColorRole.Base, QColor("black"))
+    dark.setColor(QPalette.ColorRole.Text, QColor("white"))
+
+    assert _splitter_style(light) != _splitter_style(dark)

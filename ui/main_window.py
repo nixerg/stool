@@ -36,6 +36,7 @@ from service_manager import ServiceStatus
 from ui.add_service_dialog import AddServiceDialog
 from ui.icons import ICON_BUTTON_STYLE, line_icon
 from ui.process_panel import ProcessPanel
+from ui.tables import elide_instead_of_wrapping, make_columns_resizable, section_heading
 from worker import ActionWaitBridge, ActionWorker, PollResult, PollWorker
 
 # What each action leaves a service in when it succeeds. The row says so at
@@ -59,6 +60,10 @@ _STATUS_COLORS = {
 }
 
 _NAME_COL, _PID_COL, _STATUS_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1, 2, 3, 4
+
+# Start width for Status. Wide enough for "Killed, waiting", and draggable after
+# that.
+_STATUS_COLUMN_WIDTH = 110
 
 _BULK_LABELS = {"stop": "Stop All", "start": "Start All", "restart": "Restart All"}
 
@@ -139,6 +144,36 @@ QHeaderView::section {{
 }}
 """
 
+# Space above and below the rule on the handle between the two tables. Qt lays
+# the handle out as margin, then border, then handleWidth of interior -- so the
+# same number in both places puts the line in the middle of the band, and the
+# band stays 13px tall, which is enough of a target to drag.
+_TABLES_RULE_GAP = 6
+
+
+def _splitter_style(palette: QPalette) -> str:
+    """A rule down the middle of the handle between the two tables.
+
+    Qt paints the handle as empty space, which reads as padding rather than as a
+    boundary -- the services controls and the processes table below them looked
+    like one surface. The line is the shade the column headers are underlined
+    with, so the two pieces of chrome agree, and it comes off the palette for the
+    same reason theirs does: a pinned grey disappears into a dark theme.
+
+    Drawn as a border rather than as a background the margins shrink: a
+    background-color on the handle fills the whole band whatever the margins say,
+    which gives a grey stripe rather than a line."""
+    base = palette.base().color()
+    text = palette.text().color()
+    return f"""
+QSplitter::handle:vertical {{
+    background: transparent;
+    border-top: 1px solid {_shifted(base, text, 0.35).name()};
+    margin-top: {_TABLES_RULE_GAP}px;
+}}
+"""
+
+
 # Nothing in this table can be selected, so the hover highlight the native styles
 # paint under the pointer promises an interaction the row does not have.
 _TABLE_STYLE = """
@@ -214,7 +249,6 @@ class MainWindow(QMainWindow):
     def _build_ui(self) -> None:
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["Service Name", "PID", "Status", "Actions", ""])
-        self.table.horizontalHeader().setSectionResizeMode(_NAME_COL, QHeaderView.ResizeMode.Stretch)
         for column in (_ACTIONS_COL, _REMOVE_COL):
             self.table.horizontalHeader().setSectionResizeMode(
                 column, QHeaderView.ResizeMode.ResizeToContents
@@ -222,8 +256,17 @@ class MainWindow(QMainWindow):
         # The PID cells hold widgets rather than items, and ResizeToContents
         # measures items only — left to itself the column shrinks to the width of
         # the word "PID" and clips the number.
-        self.table.horizontalHeader().setSectionResizeMode(_PID_COL, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(_PID_COL, self._pid_column_width())
+        # Name takes what the others leave, and both text columns are draggable
+        # so a long service name can be given room without resizing the window.
+        # The PID cells hold widgets rather than items, and ResizeToContents
+        # measures items only -- left to itself the column shrinks to the width of
+        # the word "PID" and clips the number, so it gets an explicit width.
+        elide_instead_of_wrapping(self.table)
+        make_columns_resizable(
+            self.table,
+            elastic_column=_NAME_COL,
+            widths={_PID_COL: self._pid_column_width(), _STATUS_COL: _STATUS_COLUMN_WIDTH},
+        )
         self.table.horizontalHeader().setStyleSheet(_header_style(self.palette()))
         # Qt bolds the header section above the current cell, which here means a
         # heading changing weight as a side effect of clicking a row.
@@ -270,6 +313,7 @@ class MainWindow(QMainWindow):
         services_pane = QWidget()
         services_layout = QVBoxLayout(services_pane)
         services_layout.setContentsMargins(0, 0, 0, 0)
+        services_layout.addWidget(section_heading("Services"))
         services_layout.addWidget(self.table)
         services_layout.addLayout(add_row)
         services_layout.addLayout(bulk_row)
@@ -291,6 +335,10 @@ class MainWindow(QMainWindow):
         self.tables_splitter.addWidget(services_pane)
         self.tables_splitter.addWidget(self.process_panel)
         self.tables_splitter.setChildrenCollapsible(False)
+        # Only this splitter is given the rule: the log below already reads as a
+        # different kind of thing, and a second line would only add furniture.
+        self.tables_splitter.setHandleWidth(_TABLES_RULE_GAP)
+        self.tables_splitter.setStyleSheet(_splitter_style(self.palette()))
 
         table_pane = self.tables_splitter
 

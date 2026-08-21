@@ -572,3 +572,51 @@ def test_dialog_header_does_not_bold_its_sections(qtbot):
     dialog = make_dialog(qtbot)
 
     assert dialog.table.horizontalHeader().highlightSections() is False
+
+
+def test_the_table_paints_no_focus_rectangle(qtbot):
+    """Same reason as the process dialog: row selection is the only highlight
+    this table should draw."""
+    from ui.tables import NoFocusRectDelegate
+
+    dialog = make_dialog(qtbot)
+
+    assert isinstance(dialog.table.itemDelegate(), NoFocusRectDelegate)
+
+
+def test_the_service_name_column_is_draggable(qtbot):
+    from PySide6.QtWidgets import QHeaderView
+
+    dialog = make_dialog(qtbot)
+    header = dialog.table.horizontalHeader()
+
+    assert header.sectionResizeMode(_NAME_COL) == QHeaderView.ResizeMode.Interactive
+    assert header.sectionResizeMode(_DISPLAY_COL) == QHeaderView.ResizeMode.Stretch
+
+
+def test_the_dialog_opens_with_the_focus_on_close(qtbot):
+    dialog = make_dialog(qtbot)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+
+    assert dialog.focusWidget() is dialog.close_button
+
+
+def test_refreshing_does_not_bounce_the_focus_to_close(qtbot):
+    """Qt moves focus off any widget it disables, so disabling Refresh for the
+    duration of the scan handed the focus straight to Close."""
+    dialog = make_dialog(qtbot)
+    wait_for_rows(qtbot, dialog, 3)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    dialog.refresh_button.setFocus()
+
+    dialog.refresh_button.click()
+
+    assert dialog.focusWidget() is dialog.refresh_button
+
+
+def test_the_table_elides_rather_than_wrapping(qtbot):
+    dialog = make_dialog(qtbot)
+
+    assert dialog.table.wordWrap() is False

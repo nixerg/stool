@@ -5,6 +5,7 @@ import pytest
 
 QT_AVAILABLE = True
 try:
+    from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 except Exception:
     QT_AVAILABLE = False
@@ -20,6 +21,37 @@ def _qapp():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     yield app
+
+
+# The panels the factories below built, so the fixture can take them down
+# through Qt at the end of the test instead of leaving them to Python.
+_PANELS = []
+
+
+@pytest.fixture(autouse=True)
+def _dispose_panels(_qapp):
+    """Close this test's panels and deliver the deletes they have queued, while
+    the panels are still alive to receive them.
+
+    Removing a table row does not destroy the row's cell widgets. Qt posts a
+    deferred delete for each one, and the event waits in the queue until an
+    event loop runs -- which nothing in this file does. The events therefore
+    outlive the test, and the panel that owns their targets is collected by
+    Python at whatever later moment the interpreter picks. That moment turned
+    out to be inside a *later* test's event loop, and delivering the queued
+    deletes after the panel had gone read freed memory: running this file before
+    test_main_window.py killed the interpreter with an access violation in the
+    first test that waited on a signal.
+
+    Draining the queue here leaves nothing behind to deliver. Every other widget
+    in the suite gets the same treatment from qtbot.addWidget, which closes and
+    deletes what it was given; the panels are built by plain helpers rather than
+    handed to qtbot, so they get it here."""
+    yield
+    for panel in _PANELS:
+        panel.close()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    _PANELS.clear()
 
 
 _NAME_COL, _PID_COL, _STATUS_COL, _REMOVE_COL = 0, 1, 2, 3
@@ -58,6 +90,7 @@ def make_panel(tmp_path, processes=None):
     panel = ProcessPanel(
         StubController(), list(processes), str(tmp_path / "config.json"), 0
     )
+    _PANELS.append(panel)
     # RULING R5: isVisible() is False for any widget whose window was never
     # shown, and the trash-button tests below assert on it. Showing the panel
     # is free under the offscreen platform.
@@ -223,6 +256,7 @@ def make_panel_with_config(tmp_path, processes=None):
     )
     controller = StubController()
     panel = ProcessPanel(controller, list(processes), config_path, 0)
+    _PANELS.append(panel)
     return panel, controller, config_path
 
 
@@ -353,3 +387,35 @@ def test_add_process_skips_one_already_tracked(tmp_path):
     panel._add_processes([ProcessConfig(path="c:/sim/bin/worker.exe", display_name="Dup")])
 
     assert len(panel.tracked()) == 1
+
+
+def test_the_text_columns_are_draggable(qtbot, tmp_path):
+    """Same as the service table above it: Status had no drag handle, so the name
+    column could not be given room without widening the window."""
+    from PySide6.QtWidgets import QHeaderView
+
+    panel = make_panel(tmp_path)
+    qtbot.addWidget(panel)
+    header = panel.table.horizontalHeader()
+
+    assert header.sectionResizeMode(1) == QHeaderView.ResizeMode.Interactive
+    assert header.sectionResizeMode(2) == QHeaderView.ResizeMode.Interactive
+    assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Stretch
+
+
+def test_the_table_elides_rather_than_wrapping(qtbot, tmp_path):
+    panel = make_panel(tmp_path)
+    qtbot.addWidget(panel)
+
+    assert panel.table.wordWrap() is False
+
+
+def test_the_processes_table_is_captioned(tmp_path):
+    """The caption is half of what tells the user this table is a different set
+    of controls from the services above it; the splitter rule is the other half."""
+    panel = make_panel(tmp_path)
+
+    heading = panel.findChild(QLabel, "section_heading")
+    assert heading.text() == "Processes"
+    layout = panel.layout()
+    assert layout.indexOf(heading) < layout.indexOf(panel.table)

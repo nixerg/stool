@@ -17,6 +17,11 @@ from PySide6.QtWidgets import (
 from config import ServiceConfig
 from service_manager import InstalledService
 from ui.icons import ICON_BUTTON_STYLE, line_icon
+from ui.tables import (
+    NoFocusRectDelegate,
+    elide_instead_of_wrapping,
+    make_columns_resizable,
+)
 from worker import ActionWorker
 
 _DISPLAY_COL, _NAME_COL, _DISMISS_COL = 0, 1, 2
@@ -25,6 +30,10 @@ _DISPLAY_COL, _NAME_COL, _DISMISS_COL = 0, 1, 2
 _WORKER_SHUTDOWN_WAIT_MS = 3000
 
 _DISMISS_BUTTON_WIDTH = 28
+
+# Start width for the internal service name. Draggable, and the display name
+# takes whatever is left.
+_NAME_COLUMN_WIDTH = 220
 
 # The native styles paint a selected row cell by cell, each with its own accent
 # bar down its left edge, which reads as stripes rather than one selected row.
@@ -83,10 +92,6 @@ class AddServiceDialog(QDialog):
 
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Service", "Service Name", ""])
-        self.table.horizontalHeader().setSectionResizeMode(_DISPLAY_COL, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(
-            _NAME_COL, QHeaderView.ResizeMode.ResizeToContents
-        )
         self.table.horizontalHeader().setSectionResizeMode(
             _DISMISS_COL, QHeaderView.ResizeMode.ResizeToContents
         )
@@ -98,6 +103,13 @@ class AddServiceDialog(QDialog):
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setStyleSheet(_TABLE_STYLE)
+        self.table.setItemDelegate(NoFocusRectDelegate(self.table))
+        elide_instead_of_wrapping(self.table)
+        make_columns_resizable(
+            self.table,
+            elastic_column=_DISPLAY_COL,
+            widths={_NAME_COL: _NAME_COLUMN_WIDTH},
+        )
         self.table.itemSelectionChanged.connect(self._update_button_states)
         layout.addWidget(self.table)
 
@@ -118,6 +130,9 @@ class AddServiceDialog(QDialog):
         layout.addLayout(button_row)
 
         self._update_button_states()
+        # Close is the only button here that cannot change the list, so it is the
+        # safe thing for a stray Enter to land on.
+        self.close_button.setFocus()
 
     def _start_load(self) -> None:
         # Guarded synchronously rather than via isRunning(): a just-started QThread
@@ -125,7 +140,10 @@ class AddServiceDialog(QDialog):
         if self._loading:
             return
         self._loading = True
-        self.refresh_button.setEnabled(False)
+        # Deliberately not disabled while loading: Qt moves focus off a widget it
+        # disables, so clicking Refresh used to bounce the focus to Close. The
+        # _loading guard above already makes a second click a no-op.
+        self.status_label.setText("Scanning…")
 
         worker = ActionWorker(self._controller.list_installed_services)
         worker.action_finished.connect(self._on_services_loaded)
@@ -134,7 +152,6 @@ class AddServiceDialog(QDialog):
 
     def _on_services_loaded(self, result) -> None:
         self._loading = False
-        self.refresh_button.setEnabled(True)
 
         if isinstance(result, Exception):
             self.status_label.setText(f"Could not list services: {result}")

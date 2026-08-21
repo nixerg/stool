@@ -18,6 +18,11 @@ from PySide6.QtWidgets import (
 from config import ProcessConfig
 from process_manager import ProcessInfo, normalized_path
 from ui.icons import ICON_BUTTON_STYLE, line_icon
+from ui.tables import (
+    NoFocusRectDelegate,
+    elide_instead_of_wrapping,
+    make_columns_resizable,
+)
 from worker import ActionWorker
 
 _NAME_COL, _PID_COL, _PATH_COL, _DISMISS_COL = 0, 1, 2, 3
@@ -26,6 +31,12 @@ _NAME_COL, _PID_COL, _PATH_COL, _DISMISS_COL = 0, 1, 2, 3
 _WORKER_SHUTDOWN_WAIT_MS = 3000
 
 _DISMISS_BUTTON_WIDTH = 28
+
+# Start widths. Both columns are draggable, and the path takes what they leave,
+# so these only have to be a sane opening bid rather than a fit for the widest
+# name on the machine -- which is what made the path unreadable before.
+_NAME_COLUMN_WIDTH = 160
+_PID_COLUMN_WIDTH = 60
 
 _UNREADABLE_TOOLTIP = "Path is not readable, so this process cannot be tracked"
 _ALREADY_TRACKED_TOOLTIP = "Already in the process list"
@@ -39,6 +50,7 @@ QTableWidget::item:selected {
     color: palette(highlighted-text);
 }
 """
+
 
 
 class AddProcessDialog(QDialog):
@@ -88,17 +100,21 @@ class AddProcessDialog(QDialog):
 
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Name", "PID", "Path", ""])
-        self.table.horizontalHeader().setSectionResizeMode(_PATH_COL, QHeaderView.ResizeMode.Stretch)
-        for column in (_NAME_COL, _PID_COL, _DISMISS_COL):
-            self.table.horizontalHeader().setSectionResizeMode(
-                column, QHeaderView.ResizeMode.ResizeToContents
-            )
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(_DISMISS_COL, QHeaderView.ResizeMode.ResizeToContents)
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setHighlightSections(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setStyleSheet(_TABLE_STYLE)
+        self.table.setItemDelegate(NoFocusRectDelegate(self.table))
+        elide_instead_of_wrapping(self.table)
+        make_columns_resizable(
+            self.table,
+            elastic_column=_PATH_COL,
+            widths={_NAME_COL: _NAME_COLUMN_WIDTH, _PID_COL: _PID_COLUMN_WIDTH},
+        )
         self.table.itemSelectionChanged.connect(self._update_button_states)
         layout.addWidget(self.table)
 
@@ -119,6 +135,10 @@ class AddProcessDialog(QDialog):
         layout.addLayout(button_row)
 
         self._update_button_states()
+        # Opening on Close rather than on the filter box: Close is the only button
+        # here that cannot change the list, so it is the safe thing for a stray
+        # Enter to land on.
+        self.close_button.setFocus()
 
     def _start_load(self) -> None:
         # Guarded synchronously rather than via isRunning(): a just-started
@@ -126,7 +146,10 @@ class AddProcessDialog(QDialog):
         if self._loading:
             return
         self._loading = True
-        self.refresh_button.setEnabled(False)
+        # Deliberately not disabled while loading: Qt moves focus off a widget it
+        # disables, so clicking Refresh used to bounce the focus to Close. The
+        # _loading guard above already makes a second click a no-op.
+        self.status_label.setText("Scanning…")
 
         worker = ActionWorker(self._controller.list_running_processes)
         worker.action_finished.connect(self._on_processes_loaded)
@@ -135,14 +158,16 @@ class AddProcessDialog(QDialog):
 
     def _on_processes_loaded(self, result) -> None:
         self._loading = False
-        self.refresh_button.setEnabled(True)
 
         if isinstance(result, Exception):
             self.status_label.setText(f"Could not list processes: {result}")
             return
 
         self.status_label.setText("")
-        self._all_processes = list(result)
+        # A protected process psutil can read neither the name nor the path of is
+        # a bare PID between two blank cells. The named-but-unreadable ones stay:
+        # those answer "yes, it is running, and no, you cannot track it".
+        self._all_processes = [proc for proc in result if proc.name or proc.path]
         self._rebuild_table()
 
     @staticmethod
@@ -170,17 +195,28 @@ class AddProcessDialog(QDialog):
         self.table.setRowCount(len(self._rows))
         for row, proc in enumerate(self._rows):
             addable = self._is_addable(proc)
-            items = (
-                QTableWidgetItem(proc.name),
-                QTableWidgetItem(str(proc.pid)),
-                QTableWidgetItem(proc.path),
+            reason = "" if addable else (
+                _UNREADABLE_TOOLTIP if not proc.path else _ALREADY_TRACKED_TOOLTIP
             )
-            for column, item in zip((_NAME_COL, _PID_COL, _PATH_COL), items):
+            items = {
+                _NAME_COL: QTableWidgetItem(proc.name),
+                _PID_COL: QTableWidgetItem(str(proc.pid)),
+                _PATH_COL: QTableWidgetItem(proc.path),
+            }
+            items[_PID_COL].setTextAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            tooltips = {
+                _NAME_COL: reason,
+                _PID_COL: reason,
+                # The path is the field that gets elided, so it always carries its
+                # own full text; the reason, when there is one, follows it.
+                _PATH_COL: "\n".join(part for part in (proc.path, reason) if part),
+            }
+            for column, item in items.items():
                 if not addable:
                     item.setFlags(Qt.ItemFlag.NoItemFlags)
-                    item.setToolTip(
-                        _UNREADABLE_TOOLTIP if not proc.path else _ALREADY_TRACKED_TOOLTIP
-                    )
+                item.setToolTip(tooltips[column])
                 self.table.setItem(row, column, item)
 
             dismiss_button = QPushButton()

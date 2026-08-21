@@ -32,9 +32,13 @@ from config import (
 from process_manager import ProcessInfo, ProcessStatus, normalized_path
 from ui.add_process_dialog import AddProcessDialog
 from ui.icons import ICON_BUTTON_STYLE, line_icon
+from ui.tables import elide_instead_of_wrapping, make_columns_resizable, section_heading
 from worker import ActionWorker
 
 _NAME_COL, _PID_COL, _STATUS_COL, _REMOVE_COL = 0, 1, 2, 3
+
+# Start width for Status. Only ever holds "Running" or "Not exist".
+_STATUS_COLUMN_WIDTH = 90
 
 _STATUS_COLORS = {
     ProcessStatus.RUNNING: QColor("green"),
@@ -92,14 +96,19 @@ class ProcessPanel(QWidget):
     def _build_ui(self) -> None:
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Name", "PID", "Status", ""])
-        self.table.horizontalHeader().setSectionResizeMode(_NAME_COL, QHeaderView.ResizeMode.Stretch)
-        for column in (_STATUS_COL, _REMOVE_COL):
-            self.table.horizontalHeader().setSectionResizeMode(
-                column, QHeaderView.ResizeMode.ResizeToContents
-            )
-        # The PID cells hold widgets, and ResizeToContents measures items only.
-        self.table.horizontalHeader().setSectionResizeMode(_PID_COL, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(_PID_COL, self._pid_column_width())
+        self.table.horizontalHeader().setSectionResizeMode(
+            _REMOVE_COL, QHeaderView.ResizeMode.ResizeToContents
+        )
+        # Name takes what the others leave, and both text columns are draggable.
+        # The PID cells hold widgets, and ResizeToContents measures items only, so
+        # that column gets an explicit width rather than shrinking onto the word
+        # "PID" and clipping the number.
+        elide_instead_of_wrapping(self.table)
+        make_columns_resizable(
+            self.table,
+            elastic_column=_NAME_COL,
+            widths={_PID_COL: self._pid_column_width(), _STATUS_COL: _STATUS_COLUMN_WIDTH},
+        )
         self.table.horizontalHeader().setHighlightSections(False)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
@@ -116,6 +125,9 @@ class ProcessPanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        # Under the splitter's rule: the line ends the services section, the
+        # caption opens this one.
+        layout.addWidget(section_heading("Processes"))
         layout.addWidget(self.table)
         layout.addLayout(add_row)
 

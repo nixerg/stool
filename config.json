@@ -7,8 +7,12 @@
     "width": 1108,
     "height": 754,
     "splitter_sizes": [
-      375,
-      356
+      548,
+      183
+    ],
+    "tables_splitter_sizes": [
+      288,
+      247
     ]
   },
   "add_service_window": {
@@ -39,5 +43,6 @@
       "name": "Training simulator tracing server v0.1",
       "display_name": "Training simulator tracing server"
     }
-  ]
+  ],
+  "processes": []
 }

@@ -222,6 +222,11 @@ button, and the double-click rename. The rows below it show a blank name, which
 is what makes the grouping readable without a separator, and their PID and kill
 button are their own.
 
+The two tables are captioned **Services** and **Processes**, and the divider you
+drag between them carries a rule. Both are there for the same reason: the two
+tables have column headings of their own, so without a caption and a line the
+process rows and the buttons above them read as the bottom of one long list.
+
 Renaming works as it does for services: double-click the name, and the new label
 is written back to the config as `display_name`. It changes nothing about which
 executable is watched. The trash button removes the source from the list after a
@@ -242,6 +247,17 @@ be added: a process the app cannot identify is one it cannot track, since the
 path is the identity. They are shown rather than hidden so that "where is the
 process I can see in Task Manager?" has an answer. Executables already in your
 list are greyed out for the same reason a service already tracked is.
+
+The exception is a process with no readable name *either* — Windows keeps a few
+of those. A row showing a bare PID between two blank cells is not an answer to
+anything, so it is left out.
+
+Long paths are cut off at the right-hand edge of the column, with the part that
+did not fit available on hover. Every text column in every table can be dragged wider or
+narrower, and the widest column in each — Path here, the name column elsewhere —
+takes up whatever the others leave, so trading name width for path width does not
+need the window resized. The button columns are sized to their buttons and have
+no handle: there is no text in them to reveal.
 
 The filter box narrows the list by process name or path; the ✕ at the end of a
 row hides it until the dialog is reopened; **Refresh** re-scans immediately; and
