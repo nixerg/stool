@@ -262,8 +262,10 @@ stopping a service can force-kill a process you never named, taking unrelated
 services down with it. Here you named the process, so it is killed. Expect it to
 lose whatever it was in the middle of.
 
-If the process exits while the confirmation is still on screen, nothing is
-killed: the PID may belong to something else by then, and the log says so.
+If a poll lands while the confirmation is still on screen and shows that the
+process has gone, the app refuses the kill and says so in the log: the PID may
+belong to something else by then. That check is only as fresh as the last poll,
+so it narrows the window rather than closing it.
 
 ## Run
 

@@ -286,6 +286,21 @@ def test_kill_confirms_then_kills(tmp_path, monkeypatch):
     assert controller.killed == [(4812, "Sim Worker")]
 
 
+def test_wait_for_workers_drains_an_in_flight_kill(tmp_path, monkeypatch):
+    """The panel is a child widget and never gets a close event of its own, so
+    the window drains its kill threads through this. Dropping the last reference
+    to a running QThread aborts the process."""
+    panel, controller, _ = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+
+    panel._on_kill_clicked((WORKER_KEY, 4812))
+    panel.wait_for_workers(3000)
+
+    assert all(not worker.isRunning() for worker in panel._workers)
+    assert controller.killed == [(4812, "Sim Worker")]
+
+
 def test_kill_declined_kills_nothing(tmp_path, monkeypatch):
     panel, controller, _ = make_panel_with_config(tmp_path)
     panel.apply_poll({WORKER_KEY: [instance(4812)]})
@@ -311,6 +326,12 @@ def test_kill_does_nothing_if_the_pid_went_away_while_confirming(tmp_path, monke
 
     panel._on_kill_clicked((WORKER_KEY, 4812))
 
+    # Asserted before draining, and on the worker list rather than on
+    # controller.killed: without this the guard could be deleted entirely and the
+    # test would still pass, because the kill thread has not appended yet.
+    assert panel._workers == []
+    for worker in list(panel._workers):
+        worker.wait(3000)
     assert controller.killed == []
 
 

@@ -432,6 +432,17 @@ class ProcessPanel(QWidget):
         )
         worker.start()
 
+    def wait_for_workers(self, timeout_ms: int) -> None:
+        """Drain in-flight kill threads before the references to them go away.
+
+        The panel is a child widget, so it never receives a close event of its
+        own -- the window calls this from its closeEvent. Without it, dropping
+        the last reference to a running QThread aborts the process with
+        'QThread: Destroyed while thread is still running'."""
+        for worker in list(self._workers):
+            if worker.isRunning():
+                worker.wait(timeout_ms)
+
     def _on_kill_finished(self, pid: int) -> None:
         self._busy_pids.discard(pid)
         self._render()

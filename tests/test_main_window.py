@@ -11,10 +11,11 @@ try:
 except Exception:
     QT_AVAILABLE = False
 
-from config import AppConfig, ServiceConfig
+from config import AppConfig, ProcessConfig, ServiceConfig
 from service_manager import ServiceInfo, ServiceStatus
 from controller import ActionResult
 from logger import QtLogEmitter
+from process_manager import ProcessInfo, normalized_path
 from worker import PollResult
 
 
@@ -2382,19 +2383,136 @@ def test_a_poll_started_after_an_action_is_not_discarded(qtbot):
     assert window.table.item(0, _STATUS_COL).text() == "Running"
 
 
+_PROCESS_STATUS_COL = 2
+
+
 # --- the process panel -------------------------------------------------------
 
 
-def test_process_table_is_left_alone_when_the_scan_failed(qtbot):
+_PROC_PATH = "C:\\Sim\\bin\\worker.exe"
+
+
+class StubProcessController:
+    def __init__(self, groups=None):
+        self.groups = dict(groups or {})
+        self.polled_paths = []
+        self.killed = []
+
+    def poll(self, processes):
+        self.polled_paths.append([proc.path for proc in processes])
+        return dict(self.groups)
+
+    def kill(self, pid, label):
+        self.killed.append((pid, label))
+        return ActionResult(label, "kill", True, f"killed PID {pid}")
+
+    def list_running_processes(self):
+        return []
+
+
+def make_window_with_process(qtbot, tmp_path, instances):
     from ui.main_window import MainWindow
 
-    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    app_config = make_app_config()
+    app_config.processes = [ProcessConfig(path=_PROC_PATH, display_name="Sim Worker")]
+    key = normalized_path(_PROC_PATH)
+    process_controller = StubProcessController({key: list(instances)})
+
+    window = MainWindow(
+        app_config,
+        StubController(),
+        QtLogEmitter(),
+        write_config_file(tmp_path),
+        process_controller,
+    )
     qtbot.addWidget(window)
+    return window, process_controller, key
+
+
+def _worker_instance(pid, create_time=0.0):
+    return ProcessInfo(
+        pid=pid, name="worker.exe", path=_PROC_PATH, create_time=create_time
+    )
+
+
+def test_a_poll_fills_the_process_table_from_the_tracked_sources(qtbot, tmp_path):
+    """Pins the whole wiring: without the process controller and tracked() being
+    handed to the poll worker, every source would read Not exist forever."""
+    window, process_controller, _ = make_window_with_process(
+        qtbot, tmp_path, [_worker_instance(4812)]
+    )
+
+    # Waited on the status, not the row count: a source with nothing running
+    # already renders one placeholder row, so rowCount() is 1 before the poll
+    # has landed and would make this no wait at all.
+    qtbot.waitUntil(
+        lambda: window.process_panel.table.item(0, _PROCESS_STATUS_COL).text() == "Running",
+        timeout=2000,
+    )
+
+    assert process_controller.polled_paths[0] == [_PROC_PATH]
+    assert window.process_panel.table.item(0, _PROCESS_STATUS_COL).text() == "Running"
+
+
+def test_process_table_is_left_alone_when_the_scan_failed(qtbot, tmp_path):
+    window, _, _ = make_window_with_process(qtbot, tmp_path, [_worker_instance(4812)])
+    # Waited on the status, not the row count: a source with nothing running
+    # already renders one placeholder row, so rowCount() is 1 before the poll
+    # has landed and would make this no wait at all.
+    qtbot.waitUntil(
+        lambda: window.process_panel.table.item(0, _PROCESS_STATUS_COL).text() == "Running",
+        timeout=2000,
+    )
 
     window._on_poll_finished(window._action_epoch, PollResult(services={}, processes=None))
 
-    # No crash, and the panel was never handed a grouping.
-    assert window.process_panel.table.rowCount() == 0
+    # A failed scan is not an answer: the row keeps what the last real poll said
+    # rather than reporting the source gone.
+    assert window.process_panel.table.item(0, _PROCESS_STATUS_COL).text() == "Running"
+
+
+def test_a_superseded_poll_does_not_repaint_the_process_table(qtbot, tmp_path):
+    """This is the poll that read the machine before a kill landed. Applying it
+    would put the killed row back as Running."""
+    window, _, key = make_window_with_process(qtbot, tmp_path, [_worker_instance(4812)])
+    # Waited on the status, not the row count: a source with nothing running
+    # already renders one placeholder row, so rowCount() is 1 before the poll
+    # has landed and would make this no wait at all.
+    qtbot.waitUntil(
+        lambda: window.process_panel.table.item(0, _PROCESS_STATUS_COL).text() == "Running",
+        timeout=2000,
+    )
+
+    stale_epoch = window._action_epoch
+    window._action_epoch += 1
+    window._on_poll_finished(stale_epoch, PollResult(services={}, processes={key: []}))
+
+    assert window.process_panel.table.item(0, _PROCESS_STATUS_COL).text() == "Running"
+
+
+def test_closing_drains_the_panels_kill_threads(qtbot, tmp_path):
+    """Asserted as a call rather than by racing a real kill: the failure it
+    prevents is Qt aborting the process on a QThread destroyed while running,
+    which nothing inside that process is left to assert on."""
+    from PySide6.QtGui import QCloseEvent
+
+    window, _, _ = make_window_with_process(qtbot, tmp_path, [_worker_instance(4812)])
+    waited = []
+    window.process_panel.wait_for_workers = lambda ms: waited.append(ms)
+
+    window.closeEvent(QCloseEvent())
+
+    assert waited and waited[0] > 0
+
+
+def test_a_panel_change_bumps_the_epoch(qtbot, tmp_path):
+    """An add, a removal or a kill makes every poll already in flight stale."""
+    window, _, _ = make_window_with_process(qtbot, tmp_path, [_worker_instance(4812)])
+    before = window._action_epoch
+
+    window.process_panel.changed.emit()
+
+    assert window._action_epoch == before + 1
 
 
 def test_tables_splitter_sizes_are_saved_on_close(qtbot, tmp_path, monkeypatch):

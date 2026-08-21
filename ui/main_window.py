@@ -996,5 +996,8 @@ class MainWindow(QMainWindow):
         for worker in list(self._workers):
             if worker.isRunning():
                 worker.wait(_WORKER_SHUTDOWN_WAIT_MS)
+        # The panel keeps its own kill threads, and being a child widget it never
+        # gets a close event of its own to drain them on.
+        self.process_panel.wait_for_workers(_WORKER_SHUTDOWN_WAIT_MS)
         self._save_window_layout()
         event.accept()

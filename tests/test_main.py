@@ -525,7 +525,12 @@ def test_main_builds_a_process_controller(monkeypatch, tmp_path):
 
     main(["--config", str(config_path)])
 
-    assert built["process_controller"] is not None
+    # Typed, not merely non-None: ServiceController stores its logger on the same
+    # attribute name, so handing the window the wrong controller would otherwise
+    # satisfy both this test and the logger-identity one below.
+    from process_controller import ProcessController
+
+    assert isinstance(built["process_controller"], ProcessController)
 
 
 def test_process_controller_shares_the_service_logger(monkeypatch, tmp_path):

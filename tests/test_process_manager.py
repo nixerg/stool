@@ -74,15 +74,17 @@ def test_process_status_values():
 
 
 def test_find_by_paths_orders_instances_by_create_time_not_pid(install_psutil):
+    # The older process deliberately carries the HIGHER pid: Windows reuses pids,
+    # so an ordering that agreed with pid order here would prove nothing.
     install_psutil([
-        FakeProc(5104, "worker.exe", WORKER, create_time=200.0),
-        FakeProc(4812, "worker.exe", WORKER, create_time=100.0),
+        FakeProc(4812, "worker.exe", WORKER, create_time=200.0),
+        FakeProc(9104, "worker.exe", WORKER, create_time=100.0),
     ])
     key = normalized_path(WORKER)
 
     result = PsutilProcessBackend().find_by_paths({key})
 
-    assert [p.pid for p in result[key]] == [4812, 5104]
+    assert [p.pid for p in result[key]] == [9104, 4812]
 
 
 def test_find_by_paths_reads_exe_only_for_name_matches(install_psutil):
