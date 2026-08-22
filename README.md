@@ -343,7 +343,9 @@ where the shortcut that launched it points. `--config <path>` still overrides.
 ```
 pip install -r requirements-dev.txt
 pytest -v
+ruff check .
 ```
 
 The tests run Qt headless: `conftest.py` selects the offscreen platform before
-any test imports Qt, so plain `pytest` opens no windows.
+any test imports Qt, so plain `pytest` opens no windows. Ruff's configuration
+lives in `pyproject.toml`.

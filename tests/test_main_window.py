@@ -1744,7 +1744,7 @@ def test_main_header_does_not_bold_its_sections(qtbot):
 def test_hovering_a_row_does_not_change_its_background(qtbot):
     """Nothing in this table can be selected, so a hover highlight promises an
     interaction the row does not have."""
-    from PySide6.QtCore import QEvent, QPoint, Qt
+    from PySide6.QtCore import QEvent, QPoint
     from PySide6.QtGui import QHoverEvent
     from PySide6.QtWidgets import QApplication
 

@@ -26,6 +26,7 @@ dev = [
     "pytest>=7.4",
     "pytest-qt>=4.2",
     "pyinstaller>=6.0",
+    "ruff>=0.5",
 ]
 
 [tool.setuptools]
@@ -45,3 +46,19 @@ packages = ["ui"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 qt_api = "pyside6"
+
+[tool.ruff]
+# The prose-heavy commenting style runs past 88 comfortably; 120 covers every
+# line already in the tree.
+line-length = 120
+
+[tool.ruff.lint]
+# E/W pycodestyle, F pyflakes: correctness and obvious slips, deliberately not
+# a formatting mandate — import order and quoting stay as they are.
+select = ["E", "F", "W"]
+
+[tool.ruff.lint.per-file-ignores]
+# Every test module opens with the same guard: try to import PySide6, record
+# whether it worked so the fixture can skip, then import everything else. Those
+# later imports sit below executable code by design.
+"tests/*" = ["E402"]
