@@ -80,20 +80,42 @@ class WindowsServiceBackend(ServiceBackend):
 
         hscm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
         try:
-            try:
-                hs = win32serviceutil.SmartOpenService(
-                    hscm, name,
-                    win32service.SERVICE_QUERY_STATUS | win32service.SERVICE_QUERY_CONFIG,
-                )
-            except pywintypes.error as exc:
-                if exc.winerror == _SERVICE_NOT_FOUND_WINERROR:
-                    return ServiceInfo(name=name, status=ServiceStatus.NOT_INSTALLED, pid=None)
-                raise
+            # The start type is a bonus column; the status is the point. A service
+            # can grant query-status and refuse query-config -- protected services
+            # are the usual case -- and asking for both in one open turns a
+            # perfectly readable status into ACCESS_DENIED. So the wider access is
+            # tried first and dropped on refusal, rather than costing the row its
+            # status, its PID and its kill button once per poll tick.
+            hs = None
+            failure = None
+            can_read_config = True
+            for access in (
+                win32service.SERVICE_QUERY_STATUS | win32service.SERVICE_QUERY_CONFIG,
+                win32service.SERVICE_QUERY_STATUS,
+            ):
+                try:
+                    hs = win32serviceutil.SmartOpenService(hscm, name, access)
+                    break
+                except pywintypes.error as exc:
+                    if exc.winerror == _SERVICE_NOT_FOUND_WINERROR:
+                        return ServiceInfo(name=name, status=ServiceStatus.NOT_INSTALLED, pid=None)
+                    # Refused even the status-only open: nothing left to narrow.
+                    failure = exc
+                    can_read_config = False
+            if hs is None:
+                raise failure
 
             try:
                 status = win32service.QueryServiceStatusEx(hs)
-                # Index 1 of the QUERY_SERVICE_CONFIG tuple is dwStartType.
-                raw_start_type = win32service.QueryServiceConfig(hs)[1]
+                raw_start_type = None
+                if can_read_config:
+                    try:
+                        # Index 1 of the QUERY_SERVICE_CONFIG tuple is dwStartType.
+                        raw_start_type = win32service.QueryServiceConfig(hs)[1]
+                    except pywintypes.error:
+                        # Opened for config and refused it anyway. The status has
+                        # already been read and stands; only the column goes blank.
+                        raw_start_type = None
             finally:
                 win32service.CloseServiceHandle(hs)
         finally:

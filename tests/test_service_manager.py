@@ -460,3 +460,75 @@ def test_list_all_services_closes_scm_handle_when_enumeration_raises(fake_win32)
         backend.list_all_services()
 
     assert fake_win32.closed_handles == [_FAKE_SCM_HANDLE]
+
+
+def test_query_status_falls_back_to_status_only_when_the_open_denies_query_config(fake_win32):
+    """A protected service can grant query-status and refuse query-config. Asking
+    for both in one open turns a perfectly readable status into ACCESS_DENIED, so
+    a refused open is retried for status alone -- the Startup column is cosmetic
+    and must not cost the app its core readout."""
+    ws = fake_win32.win32service
+    opened_with = []
+
+    def smart_open(hscm, name, access):
+        opened_with.append(access)
+        if access & ws.SERVICE_QUERY_CONFIG:
+            raise FakePywintypesError(5, "OpenService", "Access is denied.")
+        return _FAKE_SERVICE_HANDLE
+
+    fake_win32.win32serviceutil.SmartOpenService = smart_open
+    ws.QueryServiceStatusEx = lambda handle: {
+        "CurrentState": ws.SERVICE_RUNNING,
+        "ProcessId": 4210,
+    }
+
+    backend = WindowsServiceBackend()
+    info = backend.query_status("Spooler")
+
+    assert info.status is ServiceStatus.RUNNING
+    assert info.pid == 4210
+    assert info.start_type is None
+    assert opened_with == [
+        ws.SERVICE_QUERY_STATUS | ws.SERVICE_QUERY_CONFIG,
+        ws.SERVICE_QUERY_STATUS,
+    ]
+    # The retry must not leak the SCM handle or double-close a service handle.
+    assert fake_win32.closed_handles == [_FAKE_SERVICE_HANDLE, _FAKE_SCM_HANDLE]
+
+
+def test_query_status_survives_a_denied_query_config_call(fake_win32):
+    """The open can succeed and the config read still fail. The status already
+    read stands; only the start type is lost."""
+    ws = fake_win32.win32service
+    ws.QueryServiceStatusEx = lambda handle: {
+        "CurrentState": ws.SERVICE_RUNNING,
+        "ProcessId": 4210,
+    }
+
+    def denied(handle):
+        raise FakePywintypesError(5, "QueryServiceConfig", "Access is denied.")
+
+    ws.QueryServiceConfig = denied
+
+    backend = WindowsServiceBackend()
+    info = backend.query_status("Spooler")
+
+    assert info.status is ServiceStatus.RUNNING
+    assert info.pid == 4210
+    assert info.start_type is None
+
+
+def test_query_status_still_reports_a_missing_service_when_asked_for_config(fake_win32):
+    """The not-installed shortcut must survive the retry: 1060 is an answer, not
+    a permissions problem, and must not be retried into a second failure."""
+
+    def smart_open(hscm, name, access):
+        raise FakePywintypesError(1060, "OpenService", "not found")
+
+    fake_win32.win32serviceutil.SmartOpenService = smart_open
+
+    backend = WindowsServiceBackend()
+    info = backend.query_status("Nope")
+
+    assert info.status is ServiceStatus.NOT_INSTALLED
+    assert info.start_type is None
