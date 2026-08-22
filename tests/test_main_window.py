@@ -1703,6 +1703,69 @@ def test_a_maximized_window_saves_the_size_it_would_restore_to(qtbot, tmp_path):
     assert (saved["main_window"]["width"], saved["main_window"]["height"]) == (1000, 640)
 
 
+def test_closing_while_maximized_saves_that_it_was_maximized(qtbot, tmp_path):
+    """The restored size alone reopens a window that is merely large. Saving the
+    maximized flag beside it is what brings back the state that was on screen."""
+    import json
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    window.showMaximized()
+    qtbot.waitUntil(lambda: window.isMaximized(), timeout=2000)
+
+    window.close()
+
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert saved["main_window"]["maximized"] is True
+
+
+def test_closing_unmaximized_clears_a_stale_maximized_flag(qtbot, tmp_path):
+    """A session that ends un-maximized must not leave the previous session's
+    maximized flag behind, or the next launch would maximize uninvited."""
+    import json
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    app_config = make_app_config()
+    app_config.main_window.maximized = True
+    window = MainWindow(app_config, StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+
+    # Constructing with the flag set maximizes the window; put it back down
+    # before closing, the way a user un-maximizing before quitting would.
+    window.showNormal()
+
+    window.close()
+
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert saved["main_window"]["maximized"] is False
+
+
+def test_a_session_saved_as_maximized_reopens_maximized(qtbot):
+    from ui.main_window import MainWindow
+
+    app_config = make_app_config()
+    app_config.main_window.maximized = True
+
+    window = MainWindow(app_config, StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.isMaximized() is True
+
+
+def test_an_unmarked_session_opens_at_its_configured_size_not_maximized(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.isMaximized() is False
+
+
 def test_splitter_and_window_size_are_written_in_one_go(qtbot, tmp_path, monkeypatch):
     """Both live in the same file; two writes would reformat it twice on close."""
     import config as config_module

@@ -772,6 +772,27 @@ def test_create_default_config_starts_with_no_services(tmp_path):
     assert json.loads(open(path, encoding="utf-8").read())["services"] == []
 
 
+def test_load_config_defaults_maximized_to_false_when_absent(tmp_path):
+    path = write_config(tmp_path, _minimal(main_window={"width": 1400}))
+
+    result = load_config(path)
+
+    assert result.main_window.maximized is False
+
+
+def test_load_config_reads_whether_the_window_was_maximized(tmp_path):
+    path = write_config(tmp_path, _minimal(main_window={"maximized": True}))
+
+    assert load_config(path).main_window.maximized is True
+
+
+def test_load_config_rejects_a_non_boolean_maximized(tmp_path):
+    path = write_config(tmp_path, _minimal(main_window={"maximized": "yes"}))
+
+    with pytest.raises(ConfigError, match="main_window.maximized"):
+        load_config(path)
+
+
 def test_create_default_config_spells_out_the_settings_it_defaults(tmp_path):
     """A generated config is also how the settings are discovered, so the knobs
     are written out at their defaults rather than left implicit."""
@@ -780,7 +801,12 @@ def test_create_default_config_spells_out_the_settings_it_defaults(tmp_path):
     create_default_config(path)
 
     raw = json.loads(open(path, encoding="utf-8").read())
-    assert raw["main_window"] == {"poll_interval_seconds": 2, "width": 1100, "height": 750}
+    assert raw["main_window"] == {
+        "poll_interval_seconds": 2,
+        "width": 1100,
+        "height": 750,
+        "maximized": False,
+    }
     assert raw["add_service_window"] == {"refresh_interval_seconds": 10}
 
 

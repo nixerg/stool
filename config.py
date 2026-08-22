@@ -44,6 +44,10 @@ class MainWindowConfig:
     # Heights of the services table and the processes table inside the top pane.
     # None means "no saved split yet", as with splitter_sizes.
     tables_splitter_sizes: Optional[List[int]] = None
+    # Whether the window was maximized when it last closed. Width and height are
+    # still saved alongside -- they are the size a restored (un-maximized)
+    # window comes back at.
+    maximized: bool = False
 
 
 @dataclass
@@ -123,6 +127,16 @@ def _window_dimension(section: dict, key: str, field_description: str, default: 
     return value
 
 
+def _maximized(section: dict) -> bool:
+    """Whether the window was maximized when it last closed. Written by the app
+    itself, but validated like everything else: a hand-edited non-boolean would
+    otherwise reach setWindowState as garbage."""
+    value = section.get("maximized", MainWindowConfig.maximized)
+    if not isinstance(value, bool):
+        raise ConfigError(f"Config field main_window.maximized must be a boolean, got: {value!r}")
+    return value
+
+
 def _splitter_sizes(section: dict, key: str = "splitter_sizes") -> Optional[List[int]]:
     """Parse a persisted pair of pane heights. These values are written by the app
     itself, but they are still validated: a hand-edited or truncated one would
@@ -171,6 +185,7 @@ def _main_window_config(raw: dict) -> MainWindowConfig:
         height=_window_dimension(section, "height", "main_window.height", MainWindowConfig.height),
         splitter_sizes=_splitter_sizes(section),
         tables_splitter_sizes=_splitter_sizes(section, "tables_splitter_sizes"),
+        maximized=_maximized(section),
     )
 
 
@@ -389,6 +404,7 @@ def create_default_config(path: str) -> None:
             "poll_interval_seconds": MainWindowConfig.poll_interval_seconds,
             "width": MainWindowConfig.width,
             "height": MainWindowConfig.height,
+            "maximized": MainWindowConfig.maximized,
         },
         "add_service_window": {
             "refresh_interval_seconds": AddServiceWindowConfig.refresh_interval_seconds,

@@ -226,6 +226,10 @@ class MainWindow(QMainWindow):
         self._populate_table()
         self._restore_splitter_sizes(app_config.main_window.splitter_sizes)
         self._restore_tables_splitter_sizes(app_config.main_window.tables_splitter_sizes)
+        # Applied after the sizes: width/height are the geometry a restored
+        # window comes back at, and maximizing keeps them for un-maximizing.
+        if app_config.main_window.maximized:
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
         # An empty control list has nothing to act on in bulk.
         self._set_bulk_buttons_enabled(True)
 
@@ -985,6 +989,12 @@ class MainWindow(QMainWindow):
                 fields["width"] = size.width()
             if size.height() != saved.height:
                 fields["height"] = size.height()
+
+        # Maximized is saved alongside the size to restore to: without it the
+        # window would reopen merely large, at a size nothing chose.
+        maximized = self.isMaximized()
+        if maximized != saved.maximized:
+            fields["maximized"] = maximized
 
         return fields
 

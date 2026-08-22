@@ -102,9 +102,9 @@ and PID. Defaults to 2.
 
 `width` and `height` set the window size at startup (pixels, integers, minimum
 400 each). They default to 1100x750. The app writes them back when you close the
-window, so it reopens the size you left it — delete them to go back to the
-default. A maximized window saves the size it would restore to rather than the
-size of the screen.
+window — along with whether the window was maximized — so it reopens as you left
+it; delete them to go back to the default. A maximized window saves the size it
+would restore to rather than the size of the screen.
 
 `splitter_sizes` holds the heights of the table pane and the log pane. The app
 writes it when you close the window, so you don't normally set it by hand; delete
