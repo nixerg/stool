@@ -4,21 +4,57 @@ without hunting for it.
 The menu reuses the panels' own bulk actions, confirmation included -- a tray
 entry is as easy to hit by accident as it is convenient to hit on purpose."""
 
+import sys
+
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QPalette
+from PySide6.QtGui import QAction, QColor, QPalette
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from ui.icons import line_icon
 
+_PERSONALIZE_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+
+
+def system_uses_light_theme() -> bool | None:
+    """Is the Windows shell -- the taskbar the tray icon sits on -- light?
+
+    None when there is no answer: not Windows, or the value missing. This is
+    deliberately not the app theme. Windows keeps 'Windows mode' and 'app mode'
+    as separate settings, and the mismatched pair -- dark shell, light apps --
+    is exactly the case that loses a tray icon tinted from a window palette."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _PERSONALIZE_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, "SystemUsesLightTheme")
+    except OSError:
+        return None
+    return bool(value)
+
+
+def tray_icon_color(window) -> QColor:
+    """The colour to tint the tray glyph.
+
+    Unlike the row buttons, the tray icon does not sit on a surface this app
+    paints, so it cannot take its colour from the window palette -- that only
+    happens to be right when the shell and the app agree. Black on light,
+    white on dark, and the palette as the fallback when the shell will not say."""
+    light = system_uses_light_theme()
+    if light is None:
+        return window.palette().color(QPalette.ColorRole.Text)
+    return QColor(Qt.GlobalColor.black) if light else QColor(Qt.GlobalColor.white)
+
 
 class ServicesTrayIcon(QSystemTrayIcon):
     def __init__(self, window, parent=None):
-        # The row-button glyph, tinted like every other icon: no second art asset
-        # to keep in step, and it follows a dark theme for free.
+        # The row-button glyph, so there is no second art asset to keep in step --
+        # but tinted for the shell it sits on rather than for this window.
         super().__init__(
             line_icon(
                 "start",
-                window.palette().color(QPalette.ColorRole.Text),
+                tray_icon_color(window),
                 ratio=window.devicePixelRatio(),
             ),
             parent,

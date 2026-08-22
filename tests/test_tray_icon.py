@@ -3,6 +3,7 @@ import pytest
 
 QT_AVAILABLE = True
 try:
+    from PySide6.QtGui import QColor, QPalette
     from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 except Exception:
     QT_AVAILABLE = False
@@ -179,3 +180,46 @@ def test_show_leaves_a_maximized_window_maximized(qtbot, tmp_path):
 
     assert window.isMinimized() is False
     assert window.isMaximized() is True
+
+
+def _tint(window, color):
+    palette = window.palette()
+    palette.setColor(QPalette.ColorRole.Text, QColor(color))
+    window.setPalette(palette)
+
+
+def test_tray_colour_is_light_on_a_dark_shell(qtbot, tmp_path, monkeypatch):
+    """The notification area follows the Windows mode, which is a separate
+    setting from the app mode the window palette follows. 'Dark Windows, light
+    apps' would paint a black glyph onto a dark taskbar and lose it."""
+    from ui import tray_icon as tray_module
+
+    window = make_window(qtbot, tmp_path)
+    _tint(window, "black")
+    monkeypatch.setattr(tray_module, "system_uses_light_theme", lambda: False)
+
+    assert tray_module.tray_icon_color(window) == QColor("white")
+
+
+def test_tray_colour_is_dark_on_a_light_shell(qtbot, tmp_path, monkeypatch):
+    from ui import tray_icon as tray_module
+
+    window = make_window(qtbot, tmp_path)
+    _tint(window, "white")
+    monkeypatch.setattr(tray_module, "system_uses_light_theme", lambda: True)
+
+    assert tray_module.tray_icon_color(window) == QColor("black")
+
+
+def test_tray_colour_falls_back_to_the_palette_when_the_shell_will_not_say(
+    qtbot, tmp_path, monkeypatch
+):
+    """Off Windows, or with the key missing, the window palette is the best
+    guess left -- which is what the icon used unconditionally before."""
+    from ui import tray_icon as tray_module
+
+    window = make_window(qtbot, tmp_path)
+    _tint(window, "#336699")
+    monkeypatch.setattr(tray_module, "system_uses_light_theme", lambda: None)
+
+    assert tray_module.tray_icon_color(window) == QColor("#336699")
