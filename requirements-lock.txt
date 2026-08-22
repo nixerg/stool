@@ -1,0 +1,32 @@
+# Exact versions this tree was last developed and tested against, including
+# transitive dependencies. requirements.txt / pyproject.toml state what the
+# app needs; this states what is known to work, so a fresh environment — and
+# above all a PyInstaller build — reproduces the binaries already in use
+# instead of whatever the loose ranges resolve to that day.
+#
+# Regenerate from a working venv with:
+#   pip list --format=freeze | where-object { $_ -notmatch '^(pip|setuptools)==' }
+#
+# Install with:
+#   pip install -r requirements-lock.txt
+
+altgraph==0.17.5
+colorama==0.4.6
+iniconfig==2.3.0
+packaging==26.3
+pefile==2024.8.26
+pluggy==1.6.0
+psutil==7.2.2
+Pygments==2.20.0
+pyinstaller==6.22.1
+pyinstaller-hooks-contrib==2026.6
+PySide6==6.11.1
+PySide6_Addons==6.11.1
+PySide6_Essentials==6.11.1
+pytest==9.1.1
+pytest-qt==4.5.0
+pywin32==312
+pywin32-ctypes==0.2.3
+ruff==0.16.4
+shiboken6==6.11.1
+typing_extensions==4.16.0

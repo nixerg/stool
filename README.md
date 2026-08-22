@@ -31,6 +31,14 @@ Under the log, **Clear** empties the view — the log file itself is never touch
 pip install -r requirements.txt
 ```
 
+`requirements-lock.txt` pins the exact versions — transitive dependencies
+included — that the current tree was built and tested against. Prefer it when
+reproducibility matters more than freshness, notably for a PyInstaller build:
+
+```
+pip install -r requirements-lock.txt
+```
+
 ## Configure
 
 Edit `config.json` to list the services you want to control. Settings that
