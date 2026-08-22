@@ -13,6 +13,10 @@ Under the table, a readout shows how old the status and PID readings are. A row
 updates the moment its action finishes rather than at the next poll, so a stop
 shows as stopped straight away; the poll that follows confirms it.
 
+While the app runs it also sits in the system tray: left-click brings the window
+back, and the context menu offers Show, Start All and Stop All — the bulk
+actions, with their usual confirmation — plus Exit.
+
 Under the services table sits a second one, for ordinary processes — anything
 you can point at an `.exe` for, with no Windows service behind it. The two share
 the top pane and are separated by their own divider, which the window remembers

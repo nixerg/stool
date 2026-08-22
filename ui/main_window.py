@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -21,6 +22,7 @@ from logger import QtLogEmitter
 from ui.process_panel import ProcessPanel
 from ui.services_panel import ServicesPanel
 from ui.tables import _shifted
+from ui.tray_icon import ServicesTrayIcon
 from worker import PollResult, PollWorker
 
 # How long to wait for each in-flight worker thread to finish on window close.
@@ -109,6 +111,14 @@ class MainWindow(QMainWindow):
             self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
 
         log_emitter.log_emitted.connect(self._append_log)
+
+        # A tray icon is a bonus, not a requirement: desktops without a tray
+        # (or a Windows Explorer running without one) still get the full app.
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray_icon = ServicesTrayIcon(self)
+            self.tray_icon.show()
+        else:
+            self.tray_icon = None
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(int(app_config.main_window.poll_interval_seconds * 1000))
