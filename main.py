@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import logging
 import os
 import sys
@@ -24,26 +25,39 @@ _ERROR_CANCELLED = 1223
 # The named mutex a second instance of the app finds and refuses to start
 # behind. The Local\ prefix scopes the name to this login session: another
 # user's instance is theirs, not a duplicate of this one.
-_SINGLE_INSTANCE_MUTEX = r"Local\ServiceControlSingleInstance"
+_SINGLE_INSTANCE_MUTEX_PREFIX = r"Local\ServiceControlSingleInstance"
 _ERROR_ALREADY_EXISTS = 183
-_mutex_handle = None
+_mutex_handles: list = []
 
 
-def acquire_single_instance() -> bool:
-    """True when this is the session's only running instance.
+def _mutex_name_for(config_path: str) -> str:
+    """The lock is on the config file, not on the session.
+
+    --config exists to drive a different set of services, so two instances on
+    two configs are two different apps as far as this one is concerned: they
+    poll different services and write different files. A path cannot go into a
+    mutex name as-is -- backslash is the object namespace separator -- so it
+    goes in as a digest of its normalized form, which also makes a relative
+    path, a different case and a detour through .. all name one lock."""
+    key = os.path.normcase(os.path.abspath(config_path))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+    return f"{_SINGLE_INSTANCE_MUTEX_PREFIX}-{digest}"
+
+
+def acquire_single_instance(config_path: str) -> bool:
+    """True when this is the only running instance driving `config_path`.
 
     The mutex is held for the process's lifetime and Windows reclaims it when
     the process exits -- even a crashed one -- so a stale lock cannot outlive
     its owner. Called only by the process that actually runs the UI: the
     non-admin parent of an elevated relaunch has already exited by then, so it
     can never hold the lock against its own child."""
-    global _mutex_handle
     if sys.platform != "win32":
         return True
     import ctypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    handle = kernel32.CreateMutexW(None, False, _SINGLE_INSTANCE_MUTEX)
+    handle = kernel32.CreateMutexW(None, False, _mutex_name_for(config_path))
     if not handle:
         # The mutex could not be created at all -- rare, and a guard must not
         # keep the app from starting. Failing open.
@@ -54,19 +68,20 @@ def acquire_single_instance() -> bool:
         # later acquire would then find it taken long after the owner left.
         kernel32.CloseHandle(handle)
         return False
-    _mutex_handle = handle
+    _mutex_handles.append(handle)
     return True
 
 
 def release_single_instance() -> None:
-    """Let go of the mutex early. Only tests need this: a real process holds it
-    until it exits."""
-    global _mutex_handle
-    if _mutex_handle:
-        import ctypes
+    """Let go of every mutex held. Only tests need this -- a real process holds
+    one lock until it exits -- but tests acquire several, so this drops them
+    all."""
+    if not _mutex_handles:
+        return
+    import ctypes
 
-        ctypes.windll.kernel32.CloseHandle(_mutex_handle)
-        _mutex_handle = None
+    while _mutex_handles:
+        ctypes.windll.kernel32.CloseHandle(_mutex_handles.pop())
 
 
 def _relaunch_succeeded(result: int) -> bool:
@@ -179,13 +194,14 @@ def main(argv: list[str] | None = None) -> int:
 
     # Before the config is read: a second launch should be told "already
     # running" rather than first being told its config is broken.
-    if not acquire_single_instance():
+    if not acquire_single_instance(config_path):
         QMessageBox.warning(
             None,
             "Already Running",
-            "Windows Services Control is already running in this session.\n\n"
+            "Windows Services Control is already running in this session on "
+            f"this configuration:\n\n{os.path.abspath(config_path)}\n\n"
             "Two instances would poll the same services twice and fight over "
-            "the same config.json.",
+            "the same file. A different --config opens in its own window.",
         )
         return 0
 

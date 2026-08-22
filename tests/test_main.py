@@ -205,36 +205,38 @@ def test_main_treats_a_cancelled_uac_prompt_as_a_failed_relaunch(monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="named mutexes are a Windows mechanism")
-def test_a_second_acquire_of_the_instance_mutex_is_refused():
+def test_a_second_acquire_of_the_instance_mutex_is_refused(tmp_path):
     from main import acquire_single_instance, release_single_instance
 
+    config = str(tmp_path / "config.json")
     try:
-        assert acquire_single_instance() is True
-        assert acquire_single_instance() is False
+        assert acquire_single_instance(config) is True
+        assert acquire_single_instance(config) is False
     finally:
         release_single_instance()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="named mutexes are a Windows mechanism")
-def test_releasing_the_instance_mutex_lets_the_next_acquire_through():
+def test_releasing_the_instance_mutex_lets_the_next_acquire_through(tmp_path):
     """Windows reclaims the mutex when a real process exits; releasing is what
     the tests do in its place."""
     from main import acquire_single_instance, release_single_instance
 
+    config = str(tmp_path / "config.json")
     try:
-        assert acquire_single_instance() is True
+        assert acquire_single_instance(config) is True
     finally:
         release_single_instance()
 
     try:
-        assert acquire_single_instance() is True
+        assert acquire_single_instance(config) is True
     finally:
         release_single_instance()
 
 
 def test_main_refuses_to_start_when_another_instance_holds_the_lock(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr("main.acquire_single_instance", lambda: False)
+    monkeypatch.setattr("main.acquire_single_instance", lambda config_path: False)
     monkeypatch.setattr("main.QApplication", FakeApp)
     shown = capture_message_boxes(monkeypatch)
     built = {}
@@ -739,3 +741,34 @@ def test_read_only_warning_drops_the_log_clause_when_the_log_lives_elsewhere(
     # The config warning still stands; only the claim about the log is dropped.
     assert str(config_dir) in shown[0][1]
     assert "log" not in shown[0][1].lower()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="named mutexes are a Windows mechanism")
+def test_two_different_configs_are_two_different_instances(tmp_path):
+    """--config exists precisely to drive a different set of services. Two
+    instances on two configs are not duplicates of one another: they poll
+    different services and write different files, so one must not lock out the
+    other."""
+    from main import acquire_single_instance, release_single_instance
+
+    try:
+        assert acquire_single_instance(str(tmp_path / "a.json")) is True
+        assert acquire_single_instance(str(tmp_path / "b.json")) is True
+    finally:
+        release_single_instance()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="named mutexes are a Windows mechanism")
+def test_the_same_config_spelled_two_ways_is_one_instance(tmp_path):
+    """The lock is on the file, not on the spelling. A relative path, a
+    different case and a detour through .. all name the same config, and all
+    have to land on the same mutex."""
+    from main import acquire_single_instance, release_single_instance
+
+    absolute = str(tmp_path / "config.json")
+    roundabout = str(tmp_path / "sub" / ".." / "CONFIG.json")
+    try:
+        assert acquire_single_instance(absolute) is True
+        assert acquire_single_instance(roundabout) is False
+    finally:
+        release_single_instance()
