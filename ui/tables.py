@@ -1,7 +1,16 @@
 """Table behaviour the four tables in this app want the same way, plus the
 chrome that frames them."""
 
-from PySide6.QtWidgets import QHeaderView, QLabel, QStyle, QStyledItemDelegate
+from PySide6.QtGui import QIcon, QPalette
+from PySide6.QtWidgets import (
+    QPushButton,
+    QHeaderView,
+    QLabel,
+    QStyle,
+    QStyledItemDelegate,
+)
+
+from ui.icons import ICON_BUTTON_STYLE, line_icon
 
 
 def section_heading(text: str) -> QLabel:
@@ -74,3 +83,63 @@ def elide_instead_of_wrapping(table) -> None:
     was chosen for, and the tooltip carries the part that did not fit.
     """
     table.setWordWrap(False)
+
+
+# -- row buttons ---------------------------------------------------------------
+#
+# Both control tables end their rows with the same square frameless glyph
+# buttons, and both size a PID column around one of them.
+
+# Square, because the buttons are frameless: the hover tint *is* the button as far
+# as the eye is concerned, and a wide flat rectangle around a square glyph reads as
+# a stray highlight rather than as the glyph lighting up. Kept under the 30px row
+# height so the tint never touches the row above or below.
+ROW_BUTTON_SIZE = 24
+
+# Buttons stand this far apart, and the same distance in from the edges of the cell
+# they sit in. The gap is what keeps one button's hover tint from reading as part of
+# its neighbour, so the cell boundary needs it just as much as the space between two
+# buttons does.
+ROW_BUTTON_GAP = 6
+
+# Windows PIDs are well under six digits, and their column is sized to fit that
+# many so the number never has to be elided.
+PID_DIGITS = 6
+PID_CELL_PADDING = 16
+
+
+def tinted_icon(widget, name: str) -> QIcon:
+    """A row-button glyph in the widget's palette text colour, so the icons stay
+    legible if the system switches to a dark theme."""
+    return line_icon(
+        name, widget.palette().color(QPalette.ColorRole.Text), ratio=widget.devicePixelRatio()
+    )
+
+
+def row_icon_button(host, object_name: str, icon_name: str, tooltip: str) -> QPushButton:
+    """One frameless row button carrying a tinted glyph."""
+    button = QPushButton()
+    button.setObjectName(object_name)
+    button.setIcon(tinted_icon(host, icon_name))
+    button.setToolTip(tooltip)
+    button.setFixedSize(ROW_BUTTON_SIZE, ROW_BUTTON_SIZE)
+    button.setStyleSheet(ICON_BUTTON_STYLE)
+    return button
+
+
+def pid_column_width(table) -> int:
+    """Room for the widest PID Windows hands out, plus the kill button and the
+    insets on either side of the pair."""
+    return (
+        table.fontMetrics().horizontalAdvance("0" * PID_DIGITS)
+        + ROW_BUTTON_SIZE
+        + 2 * ROW_BUTTON_GAP
+        + PID_CELL_PADDING
+    )
+
+
+def set_item_text_silently(table, item, text: str) -> None:
+    """Write to an item without the change coming back round as an edit."""
+    table.blockSignals(True)
+    item.setText(text)
+    table.blockSignals(False)

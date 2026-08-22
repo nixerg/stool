@@ -2137,7 +2137,8 @@ def test_row_buttons_are_inset_from_the_cell_edges_by_the_gap_between_them(qtbot
     the neighbouring cell, which makes the tint look like it belongs to the wrong
     column. The inset matches the gap between two buttons so the spacing reads evenly."""
     from PySide6.QtWidgets import QPushButton
-    from ui.main_window import MainWindow, _ROW_BUTTON_GAP, _ACTIONS_COL, _PID_COL, _REMOVE_COL
+    from ui.main_window import MainWindow, _ACTIONS_COL, _PID_COL, _REMOVE_COL
+    from ui.tables import ROW_BUTTON_GAP
 
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
@@ -2150,12 +2151,12 @@ def test_row_buttons_are_inset_from_the_cell_edges_by_the_gap_between_them(qtbot
         assert rects, column
         # The PID cell leads with its number, so only its trailing edge is a button.
         if column != _PID_COL:
-            assert rects[0].left() == _ROW_BUTTON_GAP, column
-        assert cell.width() - rects[-1].right() - 1 == _ROW_BUTTON_GAP, column
+            assert rects[0].left() == ROW_BUTTON_GAP, column
+        assert cell.width() - rects[-1].right() - 1 == ROW_BUTTON_GAP, column
 
     actions = window.table.cellWidget(0, _ACTIONS_COL).findChildren(QPushButton)
     gaps = [b.geometry().left() - a.geometry().right() - 1 for a, b in zip(actions, actions[1:])]
-    assert gaps == [_ROW_BUTTON_GAP] * 2
+    assert gaps == [ROW_BUTTON_GAP] * 2
 
 
 # --- status updates land without waiting for the next poll -------------------

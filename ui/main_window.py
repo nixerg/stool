@@ -3,7 +3,7 @@ import time
 from typing import Dict, List, Optional, Tuple, Union
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPalette
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -34,9 +34,16 @@ from controller import ActionResult, ServiceController, WaitPhase
 from logger import QtLogEmitter
 from service_manager import ServiceStatus
 from ui.add_service_dialog import AddServiceDialog
-from ui.icons import ICON_BUTTON_STYLE, line_icon
 from ui.process_panel import ProcessPanel
-from ui.tables import elide_instead_of_wrapping, make_columns_resizable, section_heading
+from ui.tables import (
+    ROW_BUTTON_GAP,
+    elide_instead_of_wrapping,
+    make_columns_resizable,
+    pid_column_width,
+    row_icon_button,
+    section_heading,
+    set_item_text_silently,
+)
 from worker import ActionWaitBridge, ActionWorker, PollResult, PollWorker
 
 # What each action leaves a service in when it succeeds. The row says so at
@@ -99,22 +106,8 @@ _DEFAULT_SPLIT_RATIO = (3, 1)
 # readout rather than something you act on row by row.
 _DEFAULT_TABLES_SPLIT_RATIO = (2, 1)
 
-# Square, because the buttons are frameless: the hover tint *is* the button as far
-# as the eye is concerned, and a wide flat rectangle around a square glyph reads as
-# a stray highlight rather than as the glyph lighting up. Kept under the 30px row
-# height so the tint never touches the row above or below.
-_ROW_BUTTON_SIZE = 24
-
-# Buttons stand this far apart, and the same distance in from the edges of the cell
-# they sit in. The gap is what keeps one button's hover tint from reading as part of
-# its neighbour, so the cell boundary needs it just as much as the space between two
-# buttons does.
-_ROW_BUTTON_GAP = 6
-
-# Windows PIDs are well under six digits, and the column is sized to fit that
-# many so the number never has to be elided.
-_PID_DIGITS = 6
-_PID_CELL_PADDING = 16
+# Windows PIDs are well under six digits; the PID column is sized for that
+# many in tables.py, alongside the row-button metrics it is built from.
 
 _REFRESH_AGE_NEVER = "not refreshed yet"
 
@@ -270,7 +263,7 @@ class MainWindow(QMainWindow):
         make_columns_resizable(
             self.table,
             elastic_column=_NAME_COL,
-            widths={_PID_COL: self._pid_column_width(), _STATUS_COL: _STATUS_COLUMN_WIDTH},
+            widths={_PID_COL: pid_column_width(self.table), _STATUS_COL: _STATUS_COLUMN_WIDTH},
         )
         self.table.horizontalHeader().setStyleSheet(_header_style(self.palette()))
         # Qt bolds the header section above the current cell, which here means a
@@ -380,16 +373,6 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.splitter)
         self.setCentralWidget(central)
 
-    def _pid_column_width(self) -> int:
-        """Room for the widest PID Windows hands out, plus the kill button and the
-        insets on either side of the pair."""
-        return (
-            self.fontMetrics().horizontalAdvance("0" * _PID_DIGITS)
-            + _ROW_BUTTON_SIZE
-            + 2 * _ROW_BUTTON_GAP
-            + _PID_CELL_PADDING
-        )
-
     def _restore_splitter_sizes(self, sizes: Optional[List[int]]) -> None:
         if sizes is not None:
             self.splitter.setSizes(sizes)
@@ -405,20 +388,6 @@ class MainWindow(QMainWindow):
         total = max(self.height(), sum(_DEFAULT_TABLES_SPLIT_RATIO))
         top = total * _DEFAULT_TABLES_SPLIT_RATIO[0] // sum(_DEFAULT_TABLES_SPLIT_RATIO)
         self.tables_splitter.setSizes([top, total - top])
-
-    def _icon(self, name: str) -> QIcon:
-        """A row-button glyph in the palette's text colour, so the icons stay
-        legible if the system switches to a dark theme."""
-        return line_icon(name, self.palette().color(QPalette.ColorRole.Text), ratio=self.devicePixelRatio())
-
-    def _icon_button(self, object_name: str, icon_name: str, tooltip: str) -> QPushButton:
-        button = QPushButton()
-        button.setObjectName(object_name)
-        button.setIcon(self._icon(icon_name))
-        button.setToolTip(tooltip)
-        button.setFixedSize(_ROW_BUTTON_SIZE, _ROW_BUTTON_SIZE)
-        button.setStyleSheet(ICON_BUTTON_STYLE)
-        return button
 
     def _populate_table(self) -> None:
         for svc in self._services:
@@ -449,12 +418,12 @@ class MainWindow(QMainWindow):
         # an item: the number and the button that acts on it belong together.
         pid_widget = QWidget()
         pid_layout = QHBoxLayout(pid_widget)
-        pid_layout.setContentsMargins(_ROW_BUTTON_GAP, 0, _ROW_BUTTON_GAP, 0)
+        pid_layout.setContentsMargins(ROW_BUTTON_GAP, 0, ROW_BUTTON_GAP, 0)
         pid_label = QLabel("—")
         pid_label.setObjectName("pid_label")
         pid_layout.addWidget(pid_label)
         pid_layout.addStretch()
-        kill_button = self._icon_button("kill_button", "kill", _KILL_TOOLTIP)
+        kill_button = row_icon_button(self, "kill_button", "kill", _KILL_TOOLTIP)
         # Nothing to kill until a poll reports a PID.
         kill_button.setEnabled(False)
         kill_button.clicked.connect(lambda _, s=svc: self._on_kill_clicked(s))
@@ -463,11 +432,11 @@ class MainWindow(QMainWindow):
 
         actions_widget = QWidget()
         actions_layout = QHBoxLayout(actions_widget)
-        actions_layout.setContentsMargins(_ROW_BUTTON_GAP, 0, _ROW_BUTTON_GAP, 0)
-        actions_layout.setSpacing(_ROW_BUTTON_GAP)
+        actions_layout.setContentsMargins(ROW_BUTTON_GAP, 0, ROW_BUTTON_GAP, 0)
+        actions_layout.setSpacing(ROW_BUTTON_GAP)
 
         for action, tooltip in (("stop", "Stop"), ("start", "Start"), ("restart", "Restart")):
-            button = self._icon_button(f"{action}_button", action, tooltip)
+            button = row_icon_button(self, f"{action}_button", action, tooltip)
             button.clicked.connect(lambda _, s=svc, a=action: self._on_row_action_clicked(s, a))
             actions_layout.addWidget(button)
 
@@ -478,9 +447,9 @@ class MainWindow(QMainWindow):
         # exactly the case where removing it is what you want to do.
         remove_widget = QWidget()
         remove_layout = QHBoxLayout(remove_widget)
-        remove_layout.setContentsMargins(_ROW_BUTTON_GAP, 0, _ROW_BUTTON_GAP, 0)
-        remove_button = self._icon_button(
-            "remove_button", "remove", "Remove this service from the list"
+        remove_layout.setContentsMargins(ROW_BUTTON_GAP, 0, ROW_BUTTON_GAP, 0)
+        remove_button = row_icon_button(
+            self, "remove_button", "remove", "Remove this service from the list"
         )
         remove_button.clicked.connect(lambda _, s=svc: self._on_remove_clicked(s))
         remove_layout.addWidget(remove_button)
@@ -493,12 +462,6 @@ class MainWindow(QMainWindow):
     def _kill_button(self, row: int) -> Optional[QPushButton]:
         widget = self.table.cellWidget(row, _PID_COL)
         return None if widget is None else widget.findChild(QPushButton, "kill_button")
-
-    def _set_item_text(self, item: QTableWidgetItem, text: str) -> None:
-        """Write to an item without the change coming back round as an edit."""
-        self.table.blockSignals(True)
-        item.setText(text)
-        self.table.blockSignals(False)
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         """Commit an in-place rename of a service's display name."""
@@ -513,10 +476,10 @@ class MainWindow(QMainWindow):
         if not new_name:
             # A blank label says nothing about which service the row is; there is
             # no sensible empty state here, so put the old name back.
-            self._set_item_text(item, svc.display_name)
+            set_item_text_silently(self.table, item, svc.display_name)
             return
 
-        self._set_item_text(item, new_name)
+        set_item_text_silently(self.table, item, new_name)
         if new_name == svc.display_name:
             return
         svc.display_name = new_name

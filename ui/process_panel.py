@@ -8,7 +8,7 @@ import logging
 from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPalette
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -31,8 +31,15 @@ from config import (
 )
 from process_manager import ProcessInfo, ProcessStatus, normalized_path
 from ui.add_process_dialog import AddProcessDialog
-from ui.icons import ICON_BUTTON_STYLE, line_icon
-from ui.tables import elide_instead_of_wrapping, make_columns_resizable, section_heading
+from ui.tables import (
+    ROW_BUTTON_GAP,
+    elide_instead_of_wrapping,
+    make_columns_resizable,
+    pid_column_width,
+    row_icon_button,
+    section_heading,
+    set_item_text_silently,
+)
 from worker import ActionWorker
 
 _NAME_COL, _PID_COL, _STATUS_COL, _REMOVE_COL = 0, 1, 2, 3
@@ -46,12 +53,6 @@ _STATUS_COLORS = {
     # nothing here to act on".
     ProcessStatus.NOT_EXIST: QColor("gray"),
 }
-
-# Matched to the services table so the two read as one surface.
-_ROW_BUTTON_SIZE = 24
-_ROW_BUTTON_GAP = 6
-_PID_DIGITS = 6
-_PID_CELL_PADDING = 16
 
 _KILL_TOOLTIP = "Kill this process"
 
@@ -107,7 +108,7 @@ class ProcessPanel(QWidget):
         make_columns_resizable(
             self.table,
             elastic_column=_NAME_COL,
-            widths={_PID_COL: self._pid_column_width(), _STATUS_COL: _STATUS_COLUMN_WIDTH},
+            widths={_PID_COL: pid_column_width(self.table), _STATUS_COL: _STATUS_COLUMN_WIDTH},
         )
         self.table.horizontalHeader().setHighlightSections(False)
         self.table.verticalHeader().setVisible(False)
@@ -130,28 +131,6 @@ class ProcessPanel(QWidget):
         layout.addWidget(section_heading("Processes"))
         layout.addWidget(self.table)
         layout.addLayout(add_row)
-
-    def _pid_column_width(self) -> int:
-        return (
-            self.fontMetrics().horizontalAdvance("0" * _PID_DIGITS)
-            + _ROW_BUTTON_SIZE
-            + 2 * _ROW_BUTTON_GAP
-            + _PID_CELL_PADDING
-        )
-
-    def _icon(self, name: str) -> QIcon:
-        return line_icon(
-            name, self.palette().color(QPalette.ColorRole.Text), ratio=self.devicePixelRatio()
-        )
-
-    def _icon_button(self, object_name: str, icon_name: str, tooltip: str) -> QPushButton:
-        button = QPushButton()
-        button.setObjectName(object_name)
-        button.setIcon(self._icon(icon_name))
-        button.setToolTip(tooltip)
-        button.setFixedSize(_ROW_BUTTON_SIZE, _ROW_BUTTON_SIZE)
-        button.setStyleSheet(ICON_BUTTON_STYLE)
-        return button
 
     # -- public API --
 
@@ -223,21 +202,21 @@ class ProcessPanel(QWidget):
 
         pid_widget = QWidget()
         pid_layout = QHBoxLayout(pid_widget)
-        pid_layout.setContentsMargins(_ROW_BUTTON_GAP, 0, _ROW_BUTTON_GAP, 0)
+        pid_layout.setContentsMargins(ROW_BUTTON_GAP, 0, ROW_BUTTON_GAP, 0)
         pid_label = QLabel("—")
         pid_label.setObjectName("pid_label")
         pid_layout.addWidget(pid_label)
         pid_layout.addStretch()
-        kill_button = self._icon_button("kill_button", "kill", _KILL_TOOLTIP)
+        kill_button = row_icon_button(self, "kill_button", "kill", _KILL_TOOLTIP)
         kill_button.clicked.connect(lambda _, k=key: self._on_kill_clicked(k))
         pid_layout.addWidget(kill_button)
         self.table.setCellWidget(row, _PID_COL, pid_widget)
 
         remove_widget = QWidget()
         remove_layout = QHBoxLayout(remove_widget)
-        remove_layout.setContentsMargins(_ROW_BUTTON_GAP, 0, _ROW_BUTTON_GAP, 0)
-        remove_button = self._icon_button(
-            "remove_button", "remove", "Remove this process from the list"
+        remove_layout.setContentsMargins(ROW_BUTTON_GAP, 0, ROW_BUTTON_GAP, 0)
+        remove_button = row_icon_button(
+            self, "remove_button", "remove", "Remove this process from the list"
         )
         remove_button.clicked.connect(lambda _, p=source_path: self._on_remove_clicked(p))
         remove_layout.addWidget(remove_button)
@@ -315,10 +294,10 @@ class ProcessPanel(QWidget):
         new_name = item.text().strip()
         if not new_name:
             # A blank label says nothing about which executable the row is.
-            self._set_item_text(item, proc.display_name)
+            set_item_text_silently(self.table, item, proc.display_name)
             return
 
-        self._set_item_text(item, new_name)
+        set_item_text_silently(self.table, item, new_name)
         if new_name == proc.display_name:
             return
         proc.display_name = new_name
@@ -333,12 +312,6 @@ class ProcessPanel(QWidget):
                 "Could Not Save Config",
                 f"The process was renamed for this session, but saving it failed: {exc}",
             )
-
-    def _set_item_text(self, item: QTableWidgetItem, text: str) -> None:
-        """Write to an item without the change coming back round as an edit."""
-        self.table.blockSignals(True)
-        item.setText(text)
-        self.table.blockSignals(False)
 
     def _on_add_process_clicked(self) -> None:
         dialog = AddProcessDialog(
