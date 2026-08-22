@@ -1,0 +1,34 @@
+# Tests and lint on every push and pull request.
+#
+# windows-latest because the app's own backends are Windows-only (the Service
+# Control Manager via pywin32); the suite itself runs Qt headless, which
+# conftest.py arranges before any test imports Qt.
+#
+# Dependencies come from the lockfile rather than the loose ranges: CI exists
+# to tell us about *this tree*, not about whatever PyPI resolves today.
+
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install locked dependencies
+        run: pip install -r requirements-lock.txt
+
+      - name: Test
+        run: python -m pytest
+
+      - name: Lint
+        run: python -m ruff check .
