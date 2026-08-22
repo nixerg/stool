@@ -22,6 +22,53 @@ _SHELL_EXECUTE_MAX_ERROR = 32
 # as the instance handle of a successful launch.
 _ERROR_CANCELLED = 1223
 
+# The named mutex a second instance of the app finds and refuses to start
+# behind. The Local\ prefix scopes the name to this login session: another
+# user's instance is theirs, not a duplicate of this one.
+_SINGLE_INSTANCE_MUTEX = r"Local\ServiceControlSingleInstance"
+_ERROR_ALREADY_EXISTS = 183
+_mutex_handle = None
+
+
+def acquire_single_instance() -> bool:
+    """True when this is the session's only running instance.
+
+    The mutex is held for the process's lifetime and Windows reclaims it when
+    the process exits -- even a crashed one -- so a stale lock cannot outlive
+    its owner. Called only by the process that actually runs the UI: the
+    non-admin parent of an elevated relaunch has already exited by then, so it
+    can never hold the lock against its own child."""
+    global _mutex_handle
+    if sys.platform != "win32":
+        return True
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.CreateMutexW(None, False, _SINGLE_INSTANCE_MUTEX)
+    if not handle:
+        # The mutex could not be created at all -- rare, and a guard must not
+        # keep the app from starting. Failing open.
+        return True
+    if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
+        # Someone else owns it. The handle opened here must be closed rather
+        # than kept: a held reference keeps the mutex object alive, and every
+        # later acquire would then find it taken long after the owner left.
+        kernel32.CloseHandle(handle)
+        return False
+    _mutex_handle = handle
+    return True
+
+
+def release_single_instance() -> None:
+    """Let go of the mutex early. Only tests need this: a real process holds it
+    until it exits."""
+    global _mutex_handle
+    if _mutex_handle:
+        import ctypes
+
+        ctypes.windll.kernel32.CloseHandle(_mutex_handle)
+        _mutex_handle = None
+
 
 def _relaunch_succeeded(result: int) -> bool:
     return _SHELL_EXECUTE_MAX_ERROR < result != _ERROR_CANCELLED
@@ -130,6 +177,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     # Built before loading config so a config failure can be reported in a dialog
     # rather than as an invisible traceback in a console that may not exist.
     app = QApplication(sys.argv)
+
+    # Before the config is read: a second launch should be told "already
+    # running" rather than first being told its config is broken.
+    if not acquire_single_instance():
+        QMessageBox.warning(
+            None,
+            "Already Running",
+            "Windows Services Control is already running in this session.\n\n"
+            "Two instances would poll the same services twice and fight over "
+            "the same config.json.",
+        )
+        return 0
 
     try:
         # Nothing to read from is not a reason to refuse to open: write a

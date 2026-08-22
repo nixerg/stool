@@ -3,6 +3,8 @@ import logging
 import sys
 import types
 
+import pytest
+
 from main import is_admin, parse_args, main
 
 
@@ -197,6 +199,64 @@ def test_main_treats_a_cancelled_uac_prompt_as_a_failed_relaunch(monkeypatch):
     assert main([]) != 0
     assert len(boxes) == 1
     assert "permission" in boxes[0][1].lower()
+
+
+# --- single instance ----------------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="named mutexes are a Windows mechanism")
+def test_a_second_acquire_of_the_instance_mutex_is_refused():
+    from main import acquire_single_instance, release_single_instance
+
+    try:
+        assert acquire_single_instance() is True
+        assert acquire_single_instance() is False
+    finally:
+        release_single_instance()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="named mutexes are a Windows mechanism")
+def test_releasing_the_instance_mutex_lets_the_next_acquire_through():
+    """Windows reclaims the mutex when a real process exits; releasing is what
+    the tests do in its place."""
+    from main import acquire_single_instance, release_single_instance
+
+    try:
+        assert acquire_single_instance() is True
+    finally:
+        release_single_instance()
+
+    try:
+        assert acquire_single_instance() is True
+    finally:
+        release_single_instance()
+
+
+def test_main_refuses_to_start_when_another_instance_holds_the_lock(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr("main.acquire_single_instance", lambda: False)
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    shown = capture_message_boxes(monkeypatch)
+    built = {}
+
+    class RecordingWindow(FakeWindow):
+        def __init__(self, app_config, controller, log_emitter, config_path, process_controller=None):
+            built["window"] = True
+
+        def show(self):
+            pass
+
+    monkeypatch.setattr("main.MainWindow", RecordingWindow)
+    config_path = write_config(tmp_path, str(tmp_path / "app.log"))
+
+    exit_code = main(["--config", str(config_path)])
+
+    # The user asked for an instance and one is running, so this is not an
+    # error -- but no second window may come up.
+    assert exit_code == 0
+    assert built == {}
+    assert len(shown) == 1
+    assert shown[0][0] == "Already Running"
 
 
 def test_main_warns_when_the_config_folder_is_not_writable(monkeypatch, tmp_path):
