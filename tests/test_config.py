@@ -5,6 +5,7 @@ from config import (
     append_processes_to_config,
     append_services_to_config,
     create_default_config,
+    directory_is_writable,
     load_config,
     remove_process_from_config,
     remove_service_from_config,
@@ -1086,3 +1087,29 @@ def test_process_writes_preserve_unmodelled_keys(tmp_path):
 
     written = json.loads(open(path, encoding="utf-8").read())
     assert written["something_we_do_not_model"] == {"keep": "me"}
+
+
+# --- directory writability probe ---------------------------------------------
+
+
+def test_directory_is_writable_for_an_ordinary_directory(tmp_path):
+    assert directory_is_writable(str(tmp_path)) is True
+
+
+def test_directory_is_not_writable_when_it_does_not_exist(tmp_path):
+    assert directory_is_writable(str(tmp_path / "missing")) is False
+
+
+def test_directory_is_not_writable_when_creation_fails(tmp_path, monkeypatch):
+    def denied(*args, **kwargs):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr("config.tempfile.mkstemp", denied)
+
+    assert directory_is_writable(str(tmp_path)) is False
+
+
+def test_the_probe_leaves_nothing_behind(tmp_path):
+    directory_is_writable(str(tmp_path))
+
+    assert list(tmp_path.iterdir()) == []

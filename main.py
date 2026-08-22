@@ -6,7 +6,7 @@ from typing import List, Optional
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from config import ConfigError, create_default_config, load_config
+from config import ConfigError, create_default_config, directory_is_writable, load_config
 from controller import ServiceController
 from logger import setup_logging
 from process_controller import ProcessController
@@ -149,6 +149,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     log_path = app_config.log_file
     if not os.path.isabs(log_path):
         log_path = os.path.join(config_dir, log_path)
+
+    # Every add, removal, rename and layout change is written back next to this
+    # file, and the log lands there too. A read-only home -- an exe left in a
+    # read-only folder or on a share -- must be named before the user wonders
+    # why nothing survives a restart, but it is not a reason to refuse to open:
+    # controlling the services still works.
+    if not directory_is_writable(config_dir):
+        QMessageBox.warning(
+            None,
+            "Read-only Folder",
+            f"The folder holding the configuration is not writable:\n\n"
+            f"{config_dir}\n\n"
+            "Services can still be controlled, but changes made here will last "
+            "only for this session, and nothing will be written to the log.",
+        )
 
     log_emitter = setup_logging(log_path)
     logger = logging.getLogger("service_control")

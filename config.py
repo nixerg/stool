@@ -346,6 +346,28 @@ def _write_json_atomically(path: str, data: dict) -> None:
             pass
 
 
+def directory_is_writable(path: str) -> bool:
+    """Can this process create a file in `path`?
+
+    Answered by doing what _write_json_atomically does — creating and deleting
+    a temp file there — because os.access(W_OK) on Windows reports on the
+    read-only attribute, which says little about whether a write would succeed.
+    A missing directory counts as unwritable: there is nothing there to write
+    into."""
+    try:
+        fd, tmp_path = tempfile.mkstemp(dir=path, prefix=".writable-", suffix=".tmp")
+    except OSError:
+        return False
+    os.close(fd)
+    try:
+        os.remove(tmp_path)
+    except OSError:
+        # The probe wrote its answer already; a temp file that will not delete
+        # is the cleaner's problem, not the caller's.
+        pass
+    return True
+
+
 def create_default_config(path: str) -> None:
     """Write a starting config: every setting at its default, and no services.
 

@@ -199,6 +199,47 @@ def test_main_treats_a_cancelled_uac_prompt_as_a_failed_relaunch(monkeypatch):
     assert "permission" in boxes[0][1].lower()
 
 
+def test_main_warns_when_the_config_folder_is_not_writable(monkeypatch, tmp_path):
+    """An exe left in a read-only folder would otherwise swallow every add,
+    removal and rename silently: the session ends and nothing was kept."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr("main.directory_is_writable", lambda path: False)
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    monkeypatch.setattr("main.MainWindow", FakeWindow)
+    shown = capture_message_boxes(monkeypatch)
+
+    config_path = write_config(tmp_path, str(tmp_path / "app.log"))
+    built = {}
+
+    class RecordingWindow(FakeWindow):
+        def __init__(self, app_config, controller, log_emitter, config_path, process_controller=None):
+            built["window"] = True
+
+        def show(self):
+            pass
+
+    monkeypatch.setattr("main.MainWindow", RecordingWindow)
+
+    assert main(["--config", str(config_path)]) == 0
+    assert len(shown) == 1
+    assert shown[0][0] == "Read-only Folder"
+    assert str(tmp_path) in shown[0][1]
+    # The warning is not a refusal to open.
+    assert built["window"] is True
+
+
+def test_main_does_not_warn_when_the_config_folder_is_writable(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    monkeypatch.setattr("main.MainWindow", FakeWindow)
+    shown = capture_message_boxes(monkeypatch)
+
+    config_path = write_config(tmp_path, str(tmp_path / "app.log"))
+
+    assert main(["--config", str(config_path)]) == 0
+    assert shown == []
+
+
 def _unexpected_relaunch():
     raise AssertionError("relaunch_as_admin must not be called when already admin")
 
@@ -390,7 +431,8 @@ def capture_message_boxes(monkeypatch):
     one, which aborts the process outright when there is no QApplication."""
     shown = []
     monkeypatch.setattr("main.QMessageBox", types.SimpleNamespace(
-        critical=lambda parent, title, text: shown.append((title, text))
+        critical=lambda parent, title, text: shown.append((title, text)),
+        warning=lambda parent, title, text: shown.append((title, text)),
     ))
     return shown
 

@@ -84,3 +84,22 @@ def test_setup_logging_rotates_the_file(tmp_path, monkeypatch):
     assert os.path.exists(log_file + ".1")
     with open(log_file) as f:
         assert "line 59" in f.read()
+
+
+def test_setup_logging_survives_an_unopenable_log_file(tmp_path, monkeypatch):
+    """A read-only folder or a file locked by another instance must not take the
+    app down before it opens; logging carries on to the UI view alone."""
+    import logger as logger_module
+
+    def denied(*args, **kwargs):
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr(logger_module, "RotatingFileHandler", denied)
+
+    emitter = setup_logging(str(tmp_path / "app.log"))
+
+    received = []
+    emitter.log_emitted.connect(received.append)
+    logging.getLogger("service_control").info("still seen")
+    assert len(received) == 1
+    assert "still seen" in received[0]

@@ -1,4 +1,5 @@
 import logging
+import sys
 from logging.handlers import RotatingFileHandler
 
 from PySide6.QtCore import QObject, Signal
@@ -36,14 +37,22 @@ def setup_logging(log_file: str) -> QtLogEmitter:
 
     formatter = logging.Formatter("%(asctime)s  %(message)s", datefmt="%H:%M:%S")
 
-    file_handler = RotatingFileHandler(
-        log_file,
-        maxBytes=_LOG_MAX_BYTES,
-        backupCount=_LOG_BACKUP_COUNT,
-        encoding="utf-8",
-    )
-    file_handler.setFormatter(formatter)
-    logger.addHandler(file_handler)
+    try:
+        file_handler = RotatingFileHandler(
+            log_file,
+            maxBytes=_LOG_MAX_BYTES,
+            backupCount=_LOG_BACKUP_COUNT,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(formatter)
+        logger.addHandler(file_handler)
+    except OSError as exc:
+        # An unopenable log file -- a read-only folder, or the file locked by
+        # another instance -- must not take the app down at startup; the caller
+        # warns about the folder separately. Logging continues to the UI view
+        # alone, which is where the user actually is. A GUI run has no console,
+        # but stderr is where a source run or a packaged debug build looks.
+        print(f"Could not open log file {log_file}: {exc}", file=sys.stderr)
 
     emitter = QtLogEmitter()
     qt_handler = _QtLogHandler(emitter)
