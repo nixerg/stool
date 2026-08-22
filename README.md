@@ -1,8 +1,8 @@
 # Windows Services Control
 
 A desktop app to monitor and control a set of Windows services: view live
-status/PID in a table, start/stop/restart individually or all at once, with
-automatic force-kill by PID if a service won't stop gracefully.
+status/PID/startup type in a table, start/stop/restart individually or all at
+once, with automatic force-kill by PID if a service won't stop gracefully.
 
 Each row carries icon buttons — stop, start, restart, a kill button
 next to the PID, and a trash button that removes the service from the list. Drag

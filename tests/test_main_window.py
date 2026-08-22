@@ -15,6 +15,7 @@ from service_manager import ServiceInfo, ServiceStatus
 from controller import ActionResult
 from logger import QtLogEmitter
 from process_manager import ProcessInfo, normalized_path
+from ui.services_panel import _ACTIONS_COL
 from worker import PollResult
 
 
@@ -128,6 +129,30 @@ def test_poll_result_updates_pid_and_status_columns(qtbot):
     assert window.services_panel.table.item(1, 2).text() == "Stopped"
 
 
+def test_poll_result_shows_the_start_type(qtbot):
+    """A disabled service's "why won't it start" answers itself on the row."""
+    from service_manager import ServiceStartType
+    from ui.main_window import MainWindow
+    from ui.services_panel import _STARTUP_COL
+
+    app_config = make_app_config()
+    controller = StubController()
+    controller.poll_result = {
+        "Spooler": ServiceInfo(
+            "Spooler", ServiceStatus.RUNNING, 4210, start_type=ServiceStartType.AUTOMATIC
+        ),
+        "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.STOPPED, None, start_type=None),
+    }
+    window = MainWindow(app_config, controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    window.services_panel.refresh_button.click()
+    qtbot.waitUntil(lambda: pid_text(window, 0) == "4210", timeout=2000)
+
+    assert window.services_panel.table.item(0, _STARTUP_COL).text() == "Automatic"
+    assert window.services_panel.table.item(1, _STARTUP_COL).text() == "—"
+
+
 def test_log_emitter_appends_to_log_view(qtbot):
     from ui.main_window import MainWindow
 
@@ -181,7 +206,7 @@ def test_row_stop_button_calls_controller_and_refreshes(qtbot):
     window = MainWindow(app_config, controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    stop_button = window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button")
+    stop_button = window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChild(object, "stop_button")
     stop_button.click()
 
     qtbot.waitUntil(lambda: controller.stop_calls == ["Spooler"], timeout=2000)
@@ -230,7 +255,7 @@ def test_not_installed_service_disables_row_buttons(qtbot):
     window.services_panel.refresh_button.click()
     qtbot.waitUntil(lambda: window.services_panel.table.item(1, 2).text() == "Not Installed", timeout=2000)
 
-    actions_widget = window.services_panel.table.cellWidget(1, 3)
+    actions_widget = window.services_panel.table.cellWidget(1, _ACTIONS_COL)
     for object_name in ("stop_button", "start_button", "restart_button"):
         button = actions_widget.findChild(object, object_name)
         assert button.isEnabled() is False
@@ -252,7 +277,7 @@ def test_row_action_disables_bulk_buttons_until_it_finishes(qtbot):
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    stop_button = window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button")
+    stop_button = window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChild(object, "stop_button")
     stop_button.click()
 
     assert window.services_panel.stop_all_button.isEnabled() is False
@@ -281,8 +306,8 @@ def test_bulk_buttons_stay_disabled_while_another_row_action_is_in_flight(qtbot)
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    window.services_panel.table.cellWidget(1, 3).findChild(object, "stop_button").click()
-    window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(1, _ACTIONS_COL).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChild(object, "stop_button").click()
 
     # Row 0 finishes immediately, but row 1 is still running: bulk stays disabled.
     qtbot.waitUntil(lambda: "Spooler" not in window.services_panel._busy_services, timeout=5000)
@@ -299,7 +324,7 @@ def test_close_event_does_not_crash_with_workers_running(qtbot):
     qtbot.addWidget(window)
     window.show()
 
-    window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChild(object, "stop_button").click()
     window.close()
 
     assert window.isVisible() is False
@@ -312,7 +337,7 @@ def test_actions_column_resizes_to_contents(qtbot):
     qtbot.addWidget(window)
 
     header = window.services_panel.table.horizontalHeader()
-    assert header.sectionResizeMode(3) == QHeaderView.ResizeMode.ResizeToContents
+    assert header.sectionResizeMode(_ACTIONS_COL) == QHeaderView.ResizeMode.ResizeToContents
 
 
 def test_the_table_elides_rather_than_wrapping(qtbot):
@@ -457,7 +482,7 @@ def test_added_service_row_has_working_action_buttons(qtbot, tmp_path, monkeypat
     qtbot.addWidget(window)
 
     window.services_panel.add_service_button.click()
-    window.services_panel.table.cellWidget(2, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(2, _ACTIONS_COL).findChild(object, "stop_button").click()
 
     qtbot.waitUntil(lambda: controller.stop_calls == ["W32Time"], timeout=2000)
 
@@ -560,7 +585,7 @@ def test_add_service_button_is_disabled_while_a_row_action_runs(qtbot, tmp_path)
     )
     qtbot.addWidget(window)
 
-    window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChild(object, "stop_button").click()
 
     assert window.services_panel.add_service_button.isEnabled() is False
 
@@ -570,7 +595,7 @@ def test_add_service_button_is_disabled_while_a_row_action_runs(qtbot, tmp_path)
 
 # --- removing a service -----------------------------------------------------
 
-_REMOVE_COL = 4
+_REMOVE_COL = 5
 
 _THREE_SERVICES = (
     ("Spooler", "Print Spooler"),
@@ -650,7 +675,7 @@ def test_removing_a_middle_row_keeps_the_other_rows_actions_correct(qtbot, tmp_p
 
     assert [window.services_panel.table.item(r, 0).text() for r in range(2)] == ["Print Spooler", "Windows Time"]
 
-    window.services_panel.table.cellWidget(1, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(1, _ACTIONS_COL).findChild(object, "stop_button").click()
 
     qtbot.waitUntil(lambda: controller.stop_calls == ["W32Time"], timeout=2000)
 
@@ -712,7 +737,7 @@ def test_remove_button_is_disabled_while_a_row_action_runs(qtbot, tmp_path):
     )
     qtbot.addWidget(window)
 
-    window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChild(object, "stop_button").click()
 
     assert remove_button(window, 0).isEnabled() is False
     assert remove_button(window, 1).isEnabled() is False
@@ -796,7 +821,7 @@ def test_remove_column_resizes_to_contents(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    assert window.services_panel.table.columnCount() == 5
+    assert window.services_panel.table.columnCount() == 6
     assert (
         window.services_panel.table.horizontalHeader().sectionResizeMode(_REMOVE_COL)
         == QHeaderView.ResizeMode.ResizeToContents
@@ -940,7 +965,7 @@ def test_row_action_buttons_show_icons_instead_of_text(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    actions_widget = window.services_panel.table.cellWidget(0, 3)
+    actions_widget = window.services_panel.table.cellWidget(0, _ACTIONS_COL)
     for object_name, tooltip in (
         ("stop_button", "Stop"),
         ("start_button", "Start"),
@@ -1347,7 +1372,7 @@ def test_kill_button_is_disabled_while_a_row_action_runs(qtbot):
     qtbot.addWidget(window)
     poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
 
-    window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChild(object, "stop_button").click()
 
     assert kill_button(window, 0).isEnabled() is False
     release.set()
@@ -1527,7 +1552,7 @@ def row_buttons(window, row):
     from PySide6.QtWidgets import QPushButton
 
     buttons = []
-    for col in (_PID_COL, 3, _REMOVE_COL):
+    for col in (_PID_COL, _ACTIONS_COL, _REMOVE_COL):
         widget = window.services_panel.table.cellWidget(row, col)
         buttons.extend(widget.findChildren(QPushButton))
     return buttons
@@ -1915,7 +1940,7 @@ class WaitingController(StubController):
 
 
 def start_stop_and_wait_for_countdown(qtbot, window, prefix):
-    stop_button = window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button")
+    stop_button = window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChild(object, "stop_button")
     stop_button.click()
     qtbot.waitUntil(
         lambda: window.services_panel.table.item(0, _STATUS_COL).text().startswith(prefix), timeout=5000
@@ -2061,7 +2086,7 @@ def test_a_wait_that_never_ends_is_still_cleaned_up_when_the_action_finishes(qtb
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    stop_button = window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button")
+    stop_button = window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChild(object, "stop_button")
     stop_button.click()
     qtbot.waitUntil(lambda: not window.services_panel._busy_services, timeout=5000)
 
@@ -2107,7 +2132,7 @@ def test_a_restart_shows_the_start_rather_than_the_stop_it_just_finished(qtbot):
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    restart_button = window.services_panel.table.cellWidget(0, 3).findChild(object, "restart_button")
+    restart_button = window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChild(object, "restart_button")
     restart_button.click()
     qtbot.waitUntil(
         lambda: window.services_panel.table.item(0, _STATUS_COL).text().startswith("Starting…"), timeout=5000
@@ -2281,7 +2306,7 @@ def wait_for_status(qtbot, window, row, text, timeout=2000):
 
 
 def row_action_button(window, row, name):
-    return window.services_panel.table.cellWidget(row, 3).findChild(object, name)
+    return window.services_panel.table.cellWidget(row, _ACTIONS_COL).findChild(object, name)
 
 
 def test_a_successful_stop_shows_stopped_before_any_poll_confirms_it(qtbot):

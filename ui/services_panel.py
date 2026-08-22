@@ -66,11 +66,14 @@ _STATUS_COLORS = {
     ServiceStatus.UNKNOWN: QColor("gray"),
 }
 
-_NAME_COL, _PID_COL, _STATUS_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1, 2, 3, 4
+_NAME_COL, _PID_COL, _STATUS_COL, _STARTUP_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1, 2, 3, 4, 5
 
 # Start width for Status. Wide enough for "Killed, waiting", and draggable after
 # that.
 _STATUS_COLUMN_WIDTH = 110
+
+# Start width for Startup. Only ever holds "Automatic", "Manual" or "Disabled".
+_STARTUP_COLUMN_WIDTH = 90
 
 _BULK_LABELS = {"stop": "Stop All", "start": "Start All", "restart": "Restart All"}
 
@@ -169,8 +172,10 @@ class ServicesPanel(QWidget):
         self._set_bulk_buttons_enabled(True)
 
     def _build_table(self) -> QTableWidget:
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Service Name", "PID", "Status", "Actions", ""])
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            ["Service Name", "PID", "Status", "Startup", "Actions", ""]
+        )
         for column in (_ACTIONS_COL, _REMOVE_COL):
             self.table.horizontalHeader().setSectionResizeMode(
                 column, QHeaderView.ResizeMode.ResizeToContents
@@ -179,7 +184,11 @@ class ServicesPanel(QWidget):
         make_columns_resizable(
             self.table,
             elastic_column=_NAME_COL,
-            widths={_PID_COL: pid_column_width(self.table), _STATUS_COL: _STATUS_COLUMN_WIDTH},
+            widths={
+                _PID_COL: pid_column_width(self.table),
+                _STATUS_COL: _STATUS_COLUMN_WIDTH,
+                _STARTUP_COL: _STARTUP_COLUMN_WIDTH,
+            },
         )
         self.table.horizontalHeader().setStyleSheet(header_style(self.palette()))
         self.table.horizontalHeader().setHighlightSections(False)
@@ -213,6 +222,10 @@ class ServicesPanel(QWidget):
             self._render_pid(row, info.pid)
             self._last_status[svc.name] = info.status
             self._render_status(row)
+
+            startup_item = self.table.item(row, _STARTUP_COL)
+            if startup_item is not None:
+                startup_item.setText(info.start_type.value if info.start_type else "—")
 
             if svc.name not in self._busy_services:
                 self._set_row_buttons_enabled(row, info.status != ServiceStatus.NOT_INSTALLED)
@@ -269,6 +282,9 @@ class ServicesPanel(QWidget):
         # Only the name is the user's to change; the status is a readout.
         status_item.setFlags(status_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.table.setItem(row, _STATUS_COL, status_item)
+        startup_item = QTableWidgetItem("")
+        startup_item.setFlags(startup_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self.table.setItem(row, _STARTUP_COL, startup_item)
         self.table.blockSignals(False)
 
         # The PID cell carries its own kill button, so it is a widget rather than

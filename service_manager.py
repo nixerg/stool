@@ -11,11 +11,21 @@ class ServiceStatus(str, Enum):
     UNKNOWN = "Unknown"
 
 
+class ServiceStartType(str, Enum):
+    AUTOMATIC = "Automatic"
+    MANUAL = "Manual"
+    DISABLED = "Disabled"
+
+
 @dataclass
 class ServiceInfo:
     name: str
     status: ServiceStatus
     pid: int | None
+    # How the service is configured to start. Read alongside the status because
+    # it comes off the same service handle, not because it changes often -- the
+    # UI shows it so a disabled service's "why won't it start" answers itself.
+    start_type: ServiceStartType | None = None
 
 
 @dataclass
@@ -50,6 +60,15 @@ _SERVICE_NOT_FOUND_WINERROR = 1060
 _SERVICE_ALREADY_RUNNING_WINERROR = 1056
 _SERVICE_NOT_ACTIVE_WINERROR = 1062
 
+# QueryServiceConfig's dwStartType values (win32service.SERVICE_*_START).
+_START_TYPE_MAP = {
+    2: ServiceStartType.AUTOMATIC,  # SERVICE_AUTO_START
+    3: ServiceStartType.MANUAL,     # SERVICE_DEMAND_START
+    4: ServiceStartType.DISABLED,   # SERVICE_DISABLED
+}
+# Boot/system start belong to drivers; a WIN32 service never reports them, and
+# if one somehow does its row reads "—" rather than a wrong word.
+
 _SHARED_HOST_PROCESS_NAME = "svchost.exe"
 
 
@@ -62,7 +81,10 @@ class WindowsServiceBackend(ServiceBackend):
         hscm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
         try:
             try:
-                hs = win32serviceutil.SmartOpenService(hscm, name, win32service.SERVICE_QUERY_STATUS)
+                hs = win32serviceutil.SmartOpenService(
+                    hscm, name,
+                    win32service.SERVICE_QUERY_STATUS | win32service.SERVICE_QUERY_CONFIG,
+                )
             except pywintypes.error as exc:
                 if exc.winerror == _SERVICE_NOT_FOUND_WINERROR:
                     return ServiceInfo(name=name, status=ServiceStatus.NOT_INSTALLED, pid=None)
@@ -70,6 +92,8 @@ class WindowsServiceBackend(ServiceBackend):
 
             try:
                 status = win32service.QueryServiceStatusEx(hs)
+                # Index 1 of the QUERY_SERVICE_CONFIG tuple is dwStartType.
+                raw_start_type = win32service.QueryServiceConfig(hs)[1]
             finally:
                 win32service.CloseServiceHandle(hs)
         finally:
@@ -88,7 +112,8 @@ class WindowsServiceBackend(ServiceBackend):
             pid = None
         else:
             pid = raw_pid
-        return ServiceInfo(name=name, status=mapped_status, pid=pid)
+        start_type = _START_TYPE_MAP.get(raw_start_type)
+        return ServiceInfo(name=name, status=mapped_status, pid=pid, start_type=start_type)
 
     def list_all_services(self) -> list[InstalledService]:
         import win32service

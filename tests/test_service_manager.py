@@ -2,7 +2,13 @@ import sys
 import types
 import pytest
 
-from service_manager import InstalledService, ServiceInfo, ServiceStatus, WindowsServiceBackend
+from service_manager import (
+    InstalledService,
+    ServiceInfo,
+    ServiceStartType,
+    ServiceStatus,
+    WindowsServiceBackend,
+)
 
 
 class FakePywintypesError(Exception):
@@ -33,12 +39,15 @@ def fake_win32(monkeypatch):
         SERVICE_STOP_PENDING=3,
         SERVICE_RUNNING=4,
         SERVICE_QUERY_STATUS=0x0004,
+        SERVICE_QUERY_CONFIG=0x0002,
         SC_MANAGER_CONNECT=0x0001,
         SC_MANAGER_ENUMERATE_SERVICE=0x0004,
         SERVICE_WIN32=0x0000003B,
         SERVICE_STATE_ALL=0x00000003,
         OpenSCManager=lambda machine, db, access: _FAKE_SCM_HANDLE,
         QueryServiceStatusEx=None,  # set per-test
+        # Index 1 of the tuple is dwStartType; 3 = SERVICE_DEMAND_START.
+        QueryServiceConfig=lambda handle: ("", 3, 0, "", "", 0, (), "", ""),
         EnumServicesStatus=None,  # set per-test
         CloseServiceHandle=closed_handles.append,
     )
@@ -68,7 +77,9 @@ def test_query_status_running(fake_win32):
     backend = WindowsServiceBackend()
     info = backend.query_status("Spooler")
 
-    assert info == ServiceInfo(name="Spooler", status=ServiceStatus.RUNNING, pid=4210)
+    assert info == ServiceInfo(
+        name="Spooler", status=ServiceStatus.RUNNING, pid=4210, start_type=ServiceStartType.MANUAL
+    )
 
 
 def test_query_status_stopped_has_no_pid(fake_win32):
@@ -80,7 +91,9 @@ def test_query_status_stopped_has_no_pid(fake_win32):
     backend = WindowsServiceBackend()
     info = backend.query_status("Spooler")
 
-    assert info == ServiceInfo(name="Spooler", status=ServiceStatus.STOPPED, pid=None)
+    assert info == ServiceInfo(
+        name="Spooler", status=ServiceStatus.STOPPED, pid=None, start_type=ServiceStartType.MANUAL
+    )
 
 
 def test_query_status_pending_states(fake_win32):
@@ -107,6 +120,49 @@ def test_query_status_not_installed(fake_win32):
 
     assert info == ServiceInfo(name="NoSuchService", status=ServiceStatus.NOT_INSTALLED, pid=None)
 
+
+_START_TYPE_TESTS = [
+    (2, ServiceStartType.AUTOMATIC),
+    (3, ServiceStartType.MANUAL),
+    (4, ServiceStartType.DISABLED),
+]
+
+
+def test_query_status_reads_the_start_type(fake_win32):
+    fake_win32.win32service.QueryServiceStatusEx = lambda handle: {
+        "CurrentState": fake_win32.win32service.SERVICE_RUNNING,
+        "ProcessId": 4210,
+    }
+    for raw, expected in _START_TYPE_TESTS:
+        fake_win32.win32service.QueryServiceConfig = lambda handle, raw=raw: ("", raw, 0, "", "", 0, (), "", "")
+        info = WindowsServiceBackend().query_status("Spooler")
+
+        assert info.start_type is expected
+
+
+def test_query_status_maps_an_unknown_start_type_to_none(fake_win32):
+    """Boot and system start belong to drivers; if one reports here anyway the
+    row reads with no start type rather than a wrong word."""
+    fake_win32.win32service.QueryServiceStatusEx = lambda handle: {
+        "CurrentState": fake_win32.win32service.SERVICE_RUNNING,
+        "ProcessId": 4210,
+    }
+    fake_win32.win32service.QueryServiceConfig = lambda handle: ("", 0, 0, "", "", 0, (), "", "")
+
+    info = WindowsServiceBackend().query_status("Spooler")
+
+    assert info.start_type is None
+
+
+def test_query_status_not_installed_has_no_start_type(fake_win32):
+    def raise_not_found(hscm, name, access):
+        raise fake_win32.pywintypes.error(1060, "SmartOpenService", "no such service")
+
+    fake_win32.win32serviceutil.SmartOpenService = raise_not_found
+
+    info = WindowsServiceBackend().query_status("GhostSvc")
+
+    assert info.start_type is None
 
 def test_query_status_reraises_other_errors(fake_win32):
     def raise_other(hscm, name, access):
@@ -135,7 +191,11 @@ def test_query_status_opens_service_handle_with_query_access(fake_win32):
     backend = WindowsServiceBackend()
     backend.query_status("Spooler")
 
-    assert opened == [(_FAKE_SCM_HANDLE, "Spooler", fake_win32.win32service.SERVICE_QUERY_STATUS)]
+    assert opened == [(
+        _FAKE_SCM_HANDLE,
+        "Spooler",
+        fake_win32.win32service.SERVICE_QUERY_STATUS | fake_win32.win32service.SERVICE_QUERY_CONFIG,
+    )]
 
 
 def test_query_status_closes_both_handles(fake_win32):
