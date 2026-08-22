@@ -149,3 +149,33 @@ def test_tray_bulk_is_refused_when_there_are_no_services(qtbot, tmp_path, monkey
 
     assert asked == []
     assert window._controller.stop_all_calls == []
+
+
+def test_show_restores_a_minimized_window(qtbot, tmp_path):
+    """A minimized window is still visible as far as Qt is concerned, so show()
+    returns early and raise_/activateWindow leave it minimized -- exactly the
+    buried-window case the tray icon exists to rescue."""
+    window = make_window(qtbot, tmp_path)
+    window.show()
+    window.showMinimized()
+    assert window.isMinimized() is True
+    tray = ServicesTrayIcon(window)
+
+    tray._on_activated(QSystemTrayIcon.ActivationReason.Trigger)
+
+    assert window.isMinimized() is False
+    assert window.isVisible() is True
+
+
+def test_show_leaves_a_maximized_window_maximized(qtbot, tmp_path):
+    """Un-minimizing must not un-maximize: the window remembers being maximized
+    across a restart, and the tray must not quietly undo that."""
+    window = make_window(qtbot, tmp_path)
+    window.showMaximized()
+    window.showMinimized()
+    tray = ServicesTrayIcon(window)
+
+    tray._on_activated(QSystemTrayIcon.ActivationReason.Trigger)
+
+    assert window.isMinimized() is False
+    assert window.isMaximized() is True

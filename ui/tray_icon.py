@@ -4,6 +4,7 @@ without hunting for it.
 The menu reuses the panels' own bulk actions, confirmation included -- a tray
 entry is as easy to hit by accident as it is convenient to hit on purpose."""
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QPalette
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
@@ -52,6 +53,14 @@ class ServicesTrayIcon(QSystemTrayIcon):
 
     def _show_window(self) -> None:
         window = self._window
+        # A minimized window is still visible as far as Qt is concerned, so show()
+        # returns early and raise_/activateWindow leave it minimized. The bit has
+        # to come off by hand -- and by hand rather than via showNormal(), which
+        # would also drop a maximized window back to its restored size.
+        window.setWindowState(
+            (window.windowState() & ~Qt.WindowState.WindowMinimized)
+            | Qt.WindowState.WindowActive
+        )
         window.show()
         window.raise_()
         window.activateWindow()
