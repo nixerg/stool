@@ -214,14 +214,21 @@ def main(argv: list[str] | None = None) -> int:
     # why nothing survives a restart, but it is not a reason to refuse to open:
     # controlling the services still works.
     if not directory_is_writable(config_dir):
-        QMessageBox.warning(
-            None,
-            "Read-only Folder",
+        message = (
             f"The folder holding the configuration is not writable:\n\n"
             f"{config_dir}\n\n"
             "Services can still be controlled, but changes made here will last "
-            "only for this session, and nothing will be written to the log.",
+            "only for this session"
         )
+        # Only the default, relative log_file lands in this folder. An absolute
+        # log_file pointing somewhere else goes on working, and saying otherwise
+        # sends the user hunting a problem that is not there.
+        log_dir = os.path.dirname(os.path.abspath(log_path))
+        if os.path.normcase(log_dir) == os.path.normcase(config_dir):
+            message += ", and nothing will be written to the log."
+        else:
+            message += "."
+        QMessageBox.warning(None, "Read-only Folder", message)
 
     log_emitter = setup_logging(log_path)
     logger = logging.getLogger("service_control")

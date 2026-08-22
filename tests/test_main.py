@@ -695,3 +695,47 @@ def test_process_controller_shares_the_service_logger(monkeypatch, tmp_path):
     main(["--config", str(config_path)])
 
     assert built["process_controller"]._logger is logging.getLogger("service_control")
+
+
+def test_read_only_warning_keeps_the_log_clause_when_the_log_lives_in_the_folder(
+    monkeypatch, tmp_path
+):
+    """The default case: a relative log_file resolves into the config folder, so a
+    read-only folder really does mean nothing gets logged."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr("main.directory_is_writable", lambda path: False)
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    monkeypatch.setattr("main.MainWindow", FakeWindow)
+    shown = capture_message_boxes(monkeypatch)
+
+    config_path = write_config(tmp_path, "app.log")
+
+    assert main(["--config", str(config_path)]) == 0
+    assert shown[0][0] == "Read-only Folder"
+    assert "log" in shown[0][1].lower()
+
+
+def test_read_only_warning_drops_the_log_clause_when_the_log_lives_elsewhere(
+    monkeypatch, tmp_path
+):
+    """An absolute log_file outside the config folder keeps working when that
+    folder is read-only. Claiming logging is dead sends the user looking for a
+    problem that is not there."""
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir()
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr("main.directory_is_writable", lambda path: False)
+    monkeypatch.setattr("main.QApplication", FakeApp)
+    monkeypatch.setattr("main.MainWindow", FakeWindow)
+    shown = capture_message_boxes(monkeypatch)
+
+    config_path = write_config(config_dir, str(log_dir / "app.log"))
+
+    assert main(["--config", str(config_path)]) == 0
+    assert shown[0][0] == "Read-only Folder"
+    # The config warning still stands; only the claim about the log is dropped.
+    assert str(config_dir) in shown[0][1]
+    assert "log" not in shown[0][1].lower()
