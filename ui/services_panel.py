@@ -690,6 +690,22 @@ class ServicesPanel(QWidget):
         worker.finished.connect(lambda w=worker: self._workers.remove(w) if w in self._workers else None)
         worker.start()
 
+    def request_bulk_action(self, action: str) -> None:
+        """Run a bulk action for a caller that has no button of its own to grey out.
+
+        The bulk buttons carry two guards in their enabled state: mutual exclusion
+        with an in-flight row action, and nothing to act on when the list is empty.
+        A caller outside the panel -- the tray menu -- cannot see either, so it asks
+        the button that already knows."""
+        button = {
+            "stop": self.stop_all_button,
+            "start": self.start_all_button,
+            "restart": self.restart_all_button,
+        }[action]
+        if not button.isEnabled():
+            return
+        self._on_bulk_clicked(action)
+
     def _set_bulk_buttons_enabled(self, enabled: bool) -> None:
         # Add Service is disabled alongside the bulk buttons: a bulk action holds a
         # reference to the service list, and growing it mid-run would change the set

@@ -103,3 +103,49 @@ def test_exit_closes_the_window(qtbot, tmp_path):
     menu_action(tray, "Exit").trigger()
 
     assert window.isVisible() is False
+
+
+def _record_confirmations(monkeypatch, answer=None):
+    """Confirm every prompt, and record that it was asked. A guard that refuses
+    the action never gets as far as asking, so the record is what separates
+    'refused' from 'ran anyway'."""
+    asked = []
+    answer = answer if answer is not None else QMessageBox.StandardButton.Yes
+
+    def question(*args, **kwargs):
+        asked.append(args[2] if len(args) > 2 else "")
+        return answer
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
+    return asked
+
+
+def test_tray_bulk_is_refused_while_a_row_action_is_in_flight(qtbot, tmp_path, monkeypatch):
+    """Row and bulk actions are mutually exclusive, and the buttons enforce that
+    by disabling themselves. A tray entry that ignored the same state would drive
+    a service concurrently with the row action already running against it, and
+    whichever finished first would clear the busy set out from under the other."""
+    window = make_window(qtbot, tmp_path)
+    tray = ServicesTrayIcon(window)
+    asked = _record_confirmations(monkeypatch)
+    window.services_panel._set_bulk_buttons_enabled(False)
+
+    menu_action(tray, "Stop All").trigger()
+
+    assert asked == []
+    assert window._controller.stop_all_calls == []
+
+
+def test_tray_bulk_is_refused_when_there_are_no_services(qtbot, tmp_path, monkeypatch):
+    """An empty list has nothing to act on -- the buttons stay disabled for it,
+    and 'This will stop 0 services' is not a question worth asking."""
+    window = make_window(qtbot, tmp_path)
+    window.services_panel._services = []
+    window.services_panel._set_bulk_buttons_enabled(True)
+    tray = ServicesTrayIcon(window)
+    asked = _record_confirmations(monkeypatch)
+
+    menu_action(tray, "Stop All").trigger()
+
+    assert asked == []
+    assert window._controller.stop_all_calls == []

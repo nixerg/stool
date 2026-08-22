@@ -34,7 +34,10 @@ class ServicesTrayIcon(QSystemTrayIcon):
         panel = window.services_panel
         for label, verb in (("Start All", "start"), ("Stop All", "stop")):
             action = QAction(label, menu)
-            action.triggered.connect(lambda _, v=verb: panel._on_bulk_clicked(v))
+            # Through the panel's public entry point, not straight at the handler:
+            # a menu entry is never greyed out, so the guards the buttons carry have
+            # to be re-checked on the way in.
+            action.triggered.connect(lambda _, v=verb: panel.request_bulk_action(v))
             menu.addAction(action)
 
         menu.addSeparator()
