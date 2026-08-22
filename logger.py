@@ -1,6 +1,13 @@
 import logging
+from logging.handlers import RotatingFileHandler
 
 from PySide6.QtCore import QObject, Signal
+
+# One megabyte holds months of ordinary use while bounding what a runaway error
+# loop can write; three backups keep roughly a week of history before the
+# oldest rolls off.
+_LOG_MAX_BYTES = 1024 * 1024
+_LOG_BACKUP_COUNT = 3
 
 
 class QtLogEmitter(QObject):
@@ -20,11 +27,21 @@ class _QtLogHandler(logging.Handler):
 def setup_logging(log_file: str) -> QtLogEmitter:
     logger = logging.getLogger("service_control")
     logger.setLevel(logging.INFO)
-    logger.handlers.clear()
+    # Closed before being dropped: this runs more than once across a test
+    # session, and an unclosed handle on the replaced file would keep it locked
+    # on Windows.
+    for handler in list(logger.handlers):
+        logger.removeHandler(handler)
+        handler.close()
 
     formatter = logging.Formatter("%(asctime)s  %(message)s", datefmt="%H:%M:%S")
 
-    file_handler = logging.FileHandler(log_file, encoding="utf-8")
+    file_handler = RotatingFileHandler(
+        log_file,
+        maxBytes=_LOG_MAX_BYTES,
+        backupCount=_LOG_BACKUP_COUNT,
+        encoding="utf-8",
+    )
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
 

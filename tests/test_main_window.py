@@ -156,6 +156,25 @@ def test_clear_button_empties_the_log_view(qtbot):
     assert window.log_view.toPlainText() == ""
 
 
+def test_log_view_keeps_only_the_most_recent_lines(qtbot):
+    """A session can run for days; the view holds a bounded number of lines and
+    drops the oldest as new ones land. The log file is the complete record."""
+    from ui import main_window as main_window_module
+    from ui.main_window import MainWindow
+
+    emitter = QtLogEmitter()
+    window = MainWindow(make_app_config(), StubController(), emitter)
+    qtbot.addWidget(window)
+
+    total = main_window_module._LOG_VIEW_MAX_LINES + 100
+    for i in range(total):
+        window._append_log(f"line {i}")
+
+    assert window.log_view.maximumBlockCount() == main_window_module._LOG_VIEW_MAX_LINES
+    assert f"line {total - 1}" in window.log_view.toPlainText()
+    assert "line 0" not in window.log_view.toPlainText()
+
+
 def test_row_stop_button_calls_controller_and_refreshes(qtbot):
     from ui.main_window import MainWindow
 

@@ -65,3 +65,22 @@ def test_setup_logging_includes_timestamp(tmp_path):
     # HH:MM:SS format somewhere in the line, before the message
     import re
     assert re.search(r"\d{2}:\d{2}:\d{2}", received[0])
+
+
+def test_setup_logging_rotates_the_file(tmp_path, monkeypatch):
+    """The log file is bounded: once the current file passes the size limit the
+    previous one rolls to .1, so a session cannot grow it without end."""
+    import logger as logger_module
+
+    monkeypatch.setattr(logger_module, "_LOG_MAX_BYTES", 300)
+    log_file = str(tmp_path / "app.log")
+    setup_logging(log_file)
+    log = logging.getLogger("service_control")
+    for i in range(60):
+        log.info("line %02d %s", i, "x" * 20)
+    for handler in list(log.handlers):
+        handler.flush()
+
+    assert os.path.exists(log_file + ".1")
+    with open(log_file) as f:
+        assert "line 59" in f.read()

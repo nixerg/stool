@@ -87,6 +87,11 @@ _KILL_NOW_TOOLTIP = "Kill now, don't wait for the timeout"
 # How long to wait for each in-flight worker thread to finish on window close.
 _WORKER_SHUTDOWN_WAIT_MS = 3000
 
+# The log view keeps this many of the most recent lines: a session can run for
+# days, and an unbounded document would grow with it. The log file remains the
+# complete record; this only bounds what the window holds in memory.
+_LOG_VIEW_MAX_LINES = 2000
+
 # Proportions used for the table/log split when the config has no saved sizes.
 _DEFAULT_SPLIT_RATIO = (3, 1)
 
@@ -344,6 +349,7 @@ class MainWindow(QMainWindow):
 
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(_LOG_VIEW_MAX_LINES)
 
         # Clears the view only. The log file is the record, and a button that
         # quietly truncated it would be a trap.
