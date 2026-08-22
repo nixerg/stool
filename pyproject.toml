@@ -1,0 +1,47 @@
+# Project metadata and tool configuration.
+#
+# The app runs from source or ships as a PyInstaller exe (stool.spec); nothing
+# here is installed into either. requirements.txt and requirements-dev.txt
+# mirror the dependency lists below for the documented pip flow — keep them in
+# step when a dependency changes.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stool"
+version = "0.1.0"
+description = "Windows Services Control: monitor and control Windows services and tracked processes"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.5",
+    "pywin32>=306; sys_platform == 'win32'",
+    "psutil>=5.9",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+    "pytest-qt>=4.2",
+    "pyinstaller>=6.0",
+]
+
+[tool.setuptools]
+# A flat script layout: one module per concern at the root, plus the ui package.
+py-modules = [
+    "config",
+    "controller",
+    "logger",
+    "main",
+    "process_controller",
+    "process_manager",
+    "service_manager",
+    "worker",
+]
+packages = ["ui"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyside6"
