@@ -2,7 +2,6 @@
 off. The services table lives in ServicesPanel; the processes table in
 ProcessPanel."""
 
-from typing import List, Optional
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPalette
@@ -195,7 +194,7 @@ class MainWindow(QMainWindow):
         self.process_panel.changed.connect(self._on_services_changed)
         return self.process_panel
 
-    def _restore_splitter_sizes(self, sizes: Optional[List[int]]) -> None:
+    def _restore_splitter_sizes(self, sizes: list[int] | None) -> None:
         if sizes is not None:
             self.splitter.setSizes(sizes)
             return
@@ -203,7 +202,7 @@ class MainWindow(QMainWindow):
         top = total * _DEFAULT_SPLIT_RATIO[0] // sum(_DEFAULT_SPLIT_RATIO)
         self.splitter.setSizes([top, total - top])
 
-    def _restore_tables_splitter_sizes(self, sizes: Optional[List[int]]) -> None:
+    def _restore_tables_splitter_sizes(self, sizes: list[int] | None) -> None:
         if sizes is not None:
             self.tables_splitter.setSizes(sizes)
             return

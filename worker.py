@@ -1,6 +1,6 @@
 import threading
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional
+from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QThread, Signal
 
@@ -18,10 +18,10 @@ class PollResult:
     field later without another signature change rippling through the window and
     its tests."""
 
-    services: Dict[str, ServiceInfo]
+    services: dict[str, ServiceInfo]
     # None means the process scan failed and the table should be left alone. An
     # empty dict is a real answer -- "these sources have nothing running".
-    processes: Optional[Dict[str, List[ProcessInfo]]] = None
+    processes: dict[str, list[ProcessInfo]] | None = None
 
 
 class PollWorker(QThread):
@@ -30,9 +30,9 @@ class PollWorker(QThread):
     def __init__(
         self,
         controller: ServiceController,
-        services: List[ServiceConfig],
+        services: list[ServiceConfig],
         process_controller=None,
-        processes: List[ProcessConfig] = (),
+        processes: list[ProcessConfig] = (),
         parent=None,
     ):
         super().__init__(parent)

@@ -5,7 +5,7 @@ rendering and (from Task 8) its dialog and config writes; the window hands it
 poll results and listens for `changed`."""
 
 import logging
-from typing import Dict, List, Optional, Tuple
+from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
@@ -57,7 +57,7 @@ _STATUS_COLORS = {
 _KILL_TOOLTIP = "Kill this process"
 
 # A row is identified by its source and the PID in it; None is the placeholder.
-RowKey = Tuple[str, Optional[int]]
+RowKey = tuple[str, Optional[int]]
 
 
 class ProcessPanel(QWidget):
@@ -69,7 +69,7 @@ class ProcessPanel(QWidget):
     def __init__(
         self,
         controller,
-        processes: List[ProcessConfig],
+        processes: list[ProcessConfig],
         config_path: str,
         refresh_interval_seconds: float,
         parent=None,
@@ -82,9 +82,9 @@ class ProcessPanel(QWidget):
         self._logger = logging.getLogger("service_control")
 
         # The rows currently on screen, in table order.
-        self._rows: List[RowKey] = []
+        self._rows: list[RowKey] = []
         # Last poll's instances, keyed by normalised path.
-        self._groups: Dict[str, List[ProcessInfo]] = {}
+        self._groups: dict[str, list[ProcessInfo]] = {}
         # PIDs with a kill in flight.
         self._busy_pids: set = set()
         self._workers: list = []
@@ -134,16 +134,16 @@ class ProcessPanel(QWidget):
 
     # -- public API --
 
-    def tracked(self) -> List[ProcessConfig]:
+    def tracked(self) -> list[ProcessConfig]:
         return self._processes
 
-    def apply_poll(self, groups: Dict[str, List[ProcessInfo]]) -> None:
+    def apply_poll(self, groups: dict[str, list[ProcessInfo]]) -> None:
         self._groups = dict(groups)
         self._render()
 
     # -- rendering --
 
-    def _desired_rows(self) -> List[RowKey]:
+    def _desired_rows(self) -> list[RowKey]:
         """Sources in config order, each expanded to its instances or, when it
         has none, to a single placeholder.
 
@@ -152,7 +152,7 @@ class ProcessPanel(QWidget):
         idle source takes the placeholder's place; a second one lands at the end
         of the group because the backend orders by start time. None of those are
         special cases here."""
-        desired: List[RowKey] = []
+        desired: list[RowKey] = []
         for proc in self._processes:
             key = normalized_path(proc.path)
             instances = self._groups.get(key, [])
@@ -229,7 +229,7 @@ class ProcessPanel(QWidget):
             return True
         return self._rows[row - 1][0] != self._rows[row][0]
 
-    def _config_for(self, source_path: str) -> Optional[ProcessConfig]:
+    def _config_for(self, source_path: str) -> ProcessConfig | None:
         for proc in self._processes:
             if normalized_path(proc.path) == source_path:
                 return proc
@@ -324,7 +324,7 @@ class ProcessPanel(QWidget):
             return
         self._add_processes(dialog.processes_to_add)
 
-    def _add_processes(self, processes: List[ProcessConfig]) -> None:
+    def _add_processes(self, processes: list[ProcessConfig]) -> None:
         known = {normalized_path(proc.path) for proc in self._processes}
         new_processes = [p for p in processes if normalized_path(p.path) not in known]
         if not new_processes:

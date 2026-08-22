@@ -7,7 +7,8 @@ machinery lives here once; each concrete dialog supplies the columns, the
 notion of one row's identity, and how a picked row becomes a config entry.
 """
 
-from typing import Any, Callable, Hashable, List, Optional, Set
+from typing import Any
+from collections.abc import Callable, Hashable
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPalette
@@ -69,17 +70,17 @@ class PickerDialog(QDialog):
         # "service" / "process": the one word by which the dialog says what it
         # could not list and what a dismissed row hides.
         self._noun = noun
-        self._all_items: List[Any] = []
+        self._all_items: list[Any] = []
         # Dismissals last only as long as the dialog: they clear clutter while
         # searching, they are not a saved preference.
-        self._dismissed: Set[Hashable] = set()
-        self._rows: List[Any] = []
+        self._dismissed: set[Hashable] = set()
+        self._rows: list[Any] = []
         self._load_worker = None
         self._loading = False
 
         # What Add and Add all chose, as config entries. The concrete dialogs
         # expose it under their long-standing names.
-        self.to_add: List[Any] = []
+        self.to_add: list[Any] = []
 
         self._build_ui(placeholder)
 
@@ -114,12 +115,12 @@ class PickerDialog(QDialog):
     def _is_addable(self, item) -> bool:
         raise NotImplementedError
 
-    def _configs_for(self, items: List[Any]) -> List[Any]:
+    def _configs_for(self, items: list[Any]) -> list[Any]:
         """Turn chosen rows into config entries. Add all hands over every
         addable row at once, so this is also where per-row duplicates collapse."""
         raise NotImplementedError
 
-    def _usable(self, items: List[Any]) -> List[Any]:
+    def _usable(self, items: list[Any]) -> list[Any]:
         """Drop scan results that would only confuse the table. Default: all of
         them are usable."""
         return items
@@ -248,7 +249,7 @@ class PickerDialog(QDialog):
 
     # -- selection --
 
-    def _selected_id(self) -> Optional[Hashable]:
+    def _selected_id(self) -> Hashable | None:
         row = self.table.currentRow()
         if row < 0 or row >= len(self._rows):
             return None
@@ -272,14 +273,14 @@ class PickerDialog(QDialog):
 
     # -- adding --
 
-    def _addable_rows(self) -> List[Any]:
+    def _addable_rows(self) -> list[Any]:
         return [item for item in self._rows if self._is_addable(item)]
 
     def _update_button_states(self) -> None:
         self.add_button.setEnabled(self._selected_addable_item() is not None)
         self.add_all_button.setEnabled(bool(self._addable_rows()))
 
-    def _selected_addable_item(self) -> Optional[Any]:
+    def _selected_addable_item(self) -> Any | None:
         selected_id = self._selected_id()
         if selected_id is None:
             return None

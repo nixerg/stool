@@ -7,7 +7,6 @@ running zero or six times at once. That is why this module maps a *path* to a
 import os
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, List, Set
 
 
 def normalized_path(path: str) -> str:
@@ -40,10 +39,10 @@ class ProcessInfo:
 
 
 class ProcessBackend:
-    def find_by_paths(self, paths: Set[str]) -> Dict[str, List[ProcessInfo]]:
+    def find_by_paths(self, paths: set[str]) -> dict[str, list[ProcessInfo]]:
         raise NotImplementedError
 
-    def list_running_processes(self) -> List[ProcessInfo]:
+    def list_running_processes(self) -> list[ProcessInfo]:
         raise NotImplementedError
 
     def kill_pid(self, pid: int) -> None:
@@ -51,7 +50,7 @@ class ProcessBackend:
 
 
 class PsutilProcessBackend(ProcessBackend):
-    def find_by_paths(self, paths: Set[str]) -> Dict[str, List[ProcessInfo]]:
+    def find_by_paths(self, paths: set[str]) -> dict[str, list[ProcessInfo]]:
         """Find the running instances of each tracked path.
 
         Called on every poll tick, so it must not read the executable path of
@@ -64,7 +63,7 @@ class PsutilProcessBackend(ProcessBackend):
         "not asked about"."""
         import psutil
 
-        groups: Dict[str, List[ProcessInfo]] = {key: [] for key in paths}
+        groups: dict[str, list[ProcessInfo]] = {key: [] for key in paths}
         basenames = {os.path.basename(key) for key in paths}
 
         for proc in psutil.process_iter(["pid", "name", "create_time"]):
@@ -95,7 +94,7 @@ class PsutilProcessBackend(ProcessBackend):
             instances.sort(key=lambda p: (p.create_time, p.pid))
         return groups
 
-    def list_running_processes(self) -> List[ProcessInfo]:
+    def list_running_processes(self) -> list[ProcessInfo]:
         """Every running process, for the Add Process dialog.
 
         Unlike the poll path this has no tracked set to filter by, so it pays for
@@ -105,7 +104,7 @@ class PsutilProcessBackend(ProcessBackend):
         instead of leaving the question hanging."""
         import psutil
 
-        results: List[ProcessInfo] = []
+        results: list[ProcessInfo] = []
         for proc in psutil.process_iter(["pid", "name", "create_time"]):
             try:
                 info = proc.info

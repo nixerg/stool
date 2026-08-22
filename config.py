@@ -2,7 +2,6 @@ import json
 import os
 import tempfile
 from dataclasses import dataclass, field
-from typing import List, Optional
 
 from process_manager import normalized_path
 
@@ -15,8 +14,8 @@ class ConfigError(Exception):
 class ServiceConfig:
     name: str
     display_name: str
-    kill_timeout_seconds: Optional[float] = None
-    start_timeout_seconds: Optional[float] = None
+    kill_timeout_seconds: float | None = None
+    start_timeout_seconds: float | None = None
 
 
 @dataclass
@@ -40,10 +39,10 @@ class MainWindowConfig:
     height: int = 750
     # Heights of the table pane and the log pane, written back on close.
     # None means "no saved split yet"; the window picks its own proportions.
-    splitter_sizes: Optional[List[int]] = None
+    splitter_sizes: list[int] | None = None
     # Heights of the services table and the processes table inside the top pane.
     # None means "no saved split yet", as with splitter_sizes.
-    tables_splitter_sizes: Optional[List[int]] = None
+    tables_splitter_sizes: list[int] | None = None
     # Whether the window was maximized when it last closed. Width and height are
     # still saved alongside -- they are the size a restored (un-maximized)
     # window comes back at.
@@ -70,7 +69,7 @@ class AddProcessWindowConfig:
 class AppConfig:
     kill_timeout_seconds: float
     log_file: str
-    services: List[ServiceConfig]
+    services: list[ServiceConfig]
     # How long a start may take to show as running before it counts as failed.
     # Optional rather than required so configs written before it existed still load.
     start_timeout_seconds: float = 30
@@ -81,7 +80,7 @@ class AppConfig:
     add_process_window: AddProcessWindowConfig = field(default_factory=AddProcessWindowConfig)
     # Optional for the same reason the array is: a config predating this feature
     # must still construct.
-    processes: List[ProcessConfig] = field(default_factory=list)
+    processes: list[ProcessConfig] = field(default_factory=list)
 
 
 _REQUIRED_TOP_LEVEL_FIELDS = ("kill_timeout_seconds", "log_file", "services")
@@ -137,7 +136,7 @@ def _maximized(section: dict) -> bool:
     return value
 
 
-def _splitter_sizes(section: dict, key: str = "splitter_sizes") -> Optional[List[int]]:
+def _splitter_sizes(section: dict, key: str = "splitter_sizes") -> list[int] | None:
     """Parse a persisted pair of pane heights. These values are written by the app
     itself, but they are still validated: a hand-edited or truncated one would
     otherwise reach QSplitter.setSizes() as garbage."""
@@ -213,7 +212,7 @@ def _add_process_window_config(raw: dict) -> AddProcessWindowConfig:
     return AddProcessWindowConfig(refresh_interval_seconds=refresh_interval)
 
 
-def _processes(raw: dict) -> List[ProcessConfig]:
+def _processes(raw: dict) -> list[ProcessConfig]:
     """Parse the optional `processes` array.
 
     Optional, unlike `services`: every config written before processes existed
@@ -258,7 +257,7 @@ def load_config(path: str) -> AppConfig:
     # wrongly-encoded file has to arrive as one too -- a config saved from Notepad
     # as UTF-16 otherwise takes down the startup dialog that would have named it.
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             raw = json.load(f)
     except json.JSONDecodeError as exc:
         raise ConfigError(f"Config file contains invalid JSON: {exc}") from exc
@@ -426,7 +425,7 @@ def _read_raw_config(path: str) -> dict:
         raise ConfigError(f"Config file not found: {path}")
 
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     except json.JSONDecodeError as exc:
         raise ConfigError(f"Config file contains invalid JSON: {exc}") from exc
@@ -522,7 +521,7 @@ def _service_matches(name: str):
     return lambda entry: entry.get("name") == name
 
 
-def append_services_to_config(path: str, services: List[ServiceConfig]) -> List[ServiceConfig]:
+def append_services_to_config(path: str, services: list[ServiceConfig]) -> list[ServiceConfig]:
     """Append services to the `services` array of an existing config file.
 
     Returns the services actually written; names already present are skipped."""
@@ -563,7 +562,7 @@ def _process_matches(process_path: str):
     return lambda entry: _process_identity(entry) == key
 
 
-def append_processes_to_config(path: str, processes: List[ProcessConfig]) -> List[ProcessConfig]:
+def append_processes_to_config(path: str, processes: list[ProcessConfig]) -> list[ProcessConfig]:
     """Append processes to the `processes` array, creating it if the config
     predates the array. Paths already present — under any spelling — are skipped."""
     return _append_to_array(

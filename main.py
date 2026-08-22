@@ -2,7 +2,6 @@ import argparse
 import logging
 import os
 import sys
-from typing import List, Optional
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -119,7 +118,7 @@ def default_config_path() -> str:
     return "config.json"
 
 
-def relaunch_as_admin(config_path: Optional[str] = None) -> int:
+def relaunch_as_admin(config_path: str | None = None) -> int:
     """Relaunch this app elevated. Returns the raw ShellExecuteW result
     (<= 32 means the relaunch failed)."""
     import ctypes
@@ -151,7 +150,7 @@ def relaunch_as_admin(config_path: Optional[str] = None) -> int:
     )
 
 
-def parse_args(argv: List[str]) -> argparse.Namespace:
+def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Windows Services Control")
     # No default filled in here: main has to tell an explicit --config from the
     # absence of one, because only an unnamed path is created when it is missing.
@@ -159,7 +158,7 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
     args = parse_args(argv)
     config_was_named = args.config is not None

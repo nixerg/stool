@@ -7,7 +7,6 @@ and `progressed` (one service of a bulk run landed; epoch bump only).
 
 import logging
 import time
-from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
@@ -106,7 +105,7 @@ class ServicesPanel(QWidget):
     def __init__(
         self,
         controller: ServiceController,
-        services: List[ServiceConfig],
+        services: list[ServiceConfig],
         config_path: str,
         add_refresh_seconds: float,
         parent=None,
@@ -119,13 +118,13 @@ class ServicesPanel(QWidget):
         self._busy_services: set = set()
         self._bulk_label = ""
         # Last PID seen per service name, so the kill button knows what to kill.
-        self._pids: Dict[str, Optional[int]] = {}
+        self._pids: dict[str, int | None] = {}
         # Service name to the bridge carrying its action's waits, and to the
         # (phase, deadline) of any wait currently running on it.
-        self._action_waits: Dict[str, ActionWaitBridge] = {}
-        self._action_deadlines: Dict[str, Tuple[str, float]] = {}
-        self._last_status: Dict[str, ServiceStatus] = {}
-        self._last_refresh: Optional[float] = None
+        self._action_waits: dict[str, ActionWaitBridge] = {}
+        self._action_deadlines: dict[str, tuple[str, float]] = {}
+        self._last_status: dict[str, ServiceStatus] = {}
+        self._last_refresh: float | None = None
         self._workers: list = []  # keep strong refs so QThreads aren't GC'd mid-run
         self._logger = logging.getLogger("service_control")
 
@@ -199,10 +198,10 @@ class ServicesPanel(QWidget):
     # -- public API --
 
     @property
-    def services(self) -> List[ServiceConfig]:
+    def services(self) -> list[ServiceConfig]:
         return self._services
 
-    def apply_poll(self, results: Dict[str, ServiceInfo]) -> None:
+    def apply_poll(self, results: dict[str, ServiceInfo]) -> None:
         """Put one poll's readings on the rows."""
         # Re-read the rows from the current service list: a removal may have landed
         # while this poll was in flight.
@@ -313,11 +312,11 @@ class ServicesPanel(QWidget):
         remove_layout.addWidget(remove_button)
         self.table.setCellWidget(row, _REMOVE_COL, remove_widget)
 
-    def _pid_label(self, row: int) -> Optional[QLabel]:
+    def _pid_label(self, row: int) -> QLabel | None:
         widget = self.table.cellWidget(row, _PID_COL)
         return None if widget is None else widget.findChild(QLabel, "pid_label")
 
-    def _kill_button(self, row: int) -> Optional[QPushButton]:
+    def _kill_button(self, row: int) -> QPushButton | None:
         widget = self.table.cellWidget(row, _PID_COL)
         return None if widget is None else widget.findChild(QPushButton, "kill_button")
 
@@ -353,7 +352,7 @@ class ServicesPanel(QWidget):
                 f"The service was renamed for this session, but saving it failed: {exc}",
             )
 
-    def _row_of(self, name: str) -> Optional[int]:
+    def _row_of(self, name: str) -> int | None:
         for row, svc in enumerate(self._services):
             if svc.name == name:
                 return row
@@ -370,7 +369,7 @@ class ServicesPanel(QWidget):
             return
         self._add_services(dialog.services_to_add)
 
-    def _add_services(self, services: List[ServiceConfig]) -> None:
+    def _add_services(self, services: list[ServiceConfig]) -> None:
         known_names = {svc.name for svc in self._services}
         new_services = [svc for svc in services if svc.name not in known_names]
         if not new_services:
@@ -467,7 +466,7 @@ class ServicesPanel(QWidget):
             item.setText(status.value)
             item.setForeground(_STATUS_COLORS[status])
 
-    def _render_pid(self, row: int, pid: Optional[int]) -> None:
+    def _render_pid(self, row: int, pid: int | None) -> None:
         label = self._pid_label(row)
         if label is not None:
             label.setText(str(pid) if pid else "—")
@@ -513,7 +512,7 @@ class ServicesPanel(QWidget):
             has_pid = row < len(self._services) and self._pids.get(self._services[row].name) is not None
             kill_button.setEnabled(enabled and has_pid)
 
-    def _new_action_wait(self, service_names: List[str]) -> ActionWaitBridge:
+    def _new_action_wait(self, service_names: list[str]) -> ActionWaitBridge:
         """One bridge per action, registered against every service that action
         may wait on, so the kill button can find it from the row."""
         bridge = ActionWaitBridge(self)

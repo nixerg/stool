@@ -1,7 +1,7 @@
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
 
 from config import ServiceConfig
 from service_manager import InstalledService, ServiceBackend, ServiceInfo, ServiceStatus
@@ -16,7 +16,7 @@ class ActionResult:
     # The PID the action left the service on, where it confirmed one. A start
     # reads it from the very query that confirmed the service was running, so
     # the caller does not have to ask the SCM the same question all over again.
-    pid: Optional[int] = None
+    pid: int | None = None
 
 
 class WaitPhase(str, Enum):
@@ -77,7 +77,7 @@ class ServiceController:
         self._default_start_timeout = start_timeout
         self._not_installed_logged = set()
 
-    def poll_all(self, services: List[ServiceConfig]) -> Dict[str, ServiceInfo]:
+    def poll_all(self, services: list[ServiceConfig]) -> dict[str, ServiceInfo]:
         result = {}
         for svc in services:
             try:
@@ -96,7 +96,7 @@ class ServiceController:
             result[svc.name] = info
         return result
 
-    def list_installed_services(self) -> List[InstalledService]:
+    def list_installed_services(self) -> list[InstalledService]:
         """Enumerate every service installed on the machine. Unlike poll_all this
         re-raises: an empty list and a failed enumeration look identical to the
         caller otherwise, and the dialog needs to tell the user which happened."""
@@ -295,7 +295,7 @@ class ServiceController:
 
     def _wait_for_status(
         self, svc: ServiceConfig, target: ServiceStatus, deadline: float
-    ) -> Tuple[Optional[bool], Optional[ServiceInfo]]:
+    ) -> tuple[bool | None, ServiceInfo | None]:
         """Poll until the SCM reports the service in `target`.
 
         The verdict is True if it got there, False if it had not by the deadline,
@@ -333,11 +333,11 @@ class ServiceController:
         wait.finished(result)
         return result
 
-    def start_all(self, services: List[ServiceConfig], wait: ActionWait = _NO_WAIT) -> List[ActionResult]:
+    def start_all(self, services: list[ServiceConfig], wait: ActionWait = _NO_WAIT) -> list[ActionResult]:
         return [self._handing_over(self.start_service(svc, wait), wait) for svc in services]
 
-    def stop_all(self, services: List[ServiceConfig], wait: ActionWait = _NO_WAIT) -> List[ActionResult]:
+    def stop_all(self, services: list[ServiceConfig], wait: ActionWait = _NO_WAIT) -> list[ActionResult]:
         return [self._handing_over(self.stop_service(svc, wait), wait) for svc in services]
 
-    def restart_all(self, services: List[ServiceConfig], wait: ActionWait = _NO_WAIT) -> List[ActionResult]:
+    def restart_all(self, services: list[ServiceConfig], wait: ActionWait = _NO_WAIT) -> list[ActionResult]:
         return [self._handing_over(self.restart_service(svc, wait), wait) for svc in services]

@@ -1,5 +1,4 @@
 import os
-from typing import List, Set
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHeaderView, QTableWidget, QTableWidgetItem
@@ -29,7 +28,7 @@ class AddProcessDialog(PickerDialog):
     source is the thing that survives the process exiting and restarting.
     """
 
-    def __init__(self, controller, existing_paths: Set[str], refresh_seconds: float, parent=None):
+    def __init__(self, controller, existing_paths: set[str], refresh_seconds: float, parent=None):
         # Normalised already, by the caller.
         # Assigned after super().__init__(), not before — see PickerDialog.
         super().__init__(
@@ -44,7 +43,7 @@ class AddProcessDialog(PickerDialog):
         self._existing_paths = set(existing_paths)
 
     @property
-    def processes_to_add(self) -> List[ProcessConfig]:
+    def processes_to_add(self) -> list[ProcessConfig]:
         return self.to_add
 
     def _setup_columns(self, table: QTableWidget) -> None:
@@ -58,7 +57,7 @@ class AddProcessDialog(PickerDialog):
             widths={_NAME_COL: _NAME_COLUMN_WIDTH, _PID_COL: _PID_COLUMN_WIDTH},
         )
 
-    def _usable(self, processes: List[ProcessInfo]) -> List[ProcessInfo]:
+    def _usable(self, processes: list[ProcessInfo]) -> list[ProcessInfo]:
         # A protected process psutil can read neither the name nor the path of is
         # a bare PID between two blank cells. The named-but-unreadable ones stay:
         # those answer "yes, it is running, and no, you cannot track it".
@@ -106,11 +105,11 @@ class AddProcessDialog(PickerDialog):
             return False
         return normalized_path(proc.path) not in self._existing_paths
 
-    def _configs_for(self, processes: List[ProcessInfo]) -> List[ProcessConfig]:
+    def _configs_for(self, processes: list[ProcessInfo]) -> list[ProcessConfig]:
         """Deduplicated by source: the rows are instances, but what is being
         added is the executable. Fourteen chrome.exe rows are one entry."""
-        chosen: List[ProcessConfig] = []
-        seen: Set[str] = set()
+        chosen: list[ProcessConfig] = []
+        seen: set[str] = set()
         for proc in processes:
             key = normalized_path(proc.path)
             if key in seen:

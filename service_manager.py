@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional
 
 
 class ServiceStatus(str, Enum):
@@ -16,7 +15,7 @@ class ServiceStatus(str, Enum):
 class ServiceInfo:
     name: str
     status: ServiceStatus
-    pid: Optional[int]
+    pid: int | None
 
 
 @dataclass
@@ -31,7 +30,7 @@ class ServiceBackend:
     def query_status(self, name: str) -> ServiceInfo:
         raise NotImplementedError
 
-    def list_all_services(self) -> List["InstalledService"]:
+    def list_all_services(self) -> list["InstalledService"]:
         raise NotImplementedError
 
     def start(self, name: str) -> None:
@@ -91,7 +90,7 @@ class WindowsServiceBackend(ServiceBackend):
             pid = raw_pid
         return ServiceInfo(name=name, status=mapped_status, pid=pid)
 
-    def list_all_services(self) -> List[InstalledService]:
+    def list_all_services(self) -> list[InstalledService]:
         import win32service
 
         hscm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_ENUMERATE_SERVICE)

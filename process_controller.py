@@ -6,7 +6,6 @@ service as running for seconds after its process dies. Killing a process the app
 watches directly has no such lag — the next poll either finds the PID or does
 not — so there are no phases, no countdown and nothing to cancel."""
 
-from typing import Dict, List
 
 from config import ProcessConfig
 from controller import ActionResult
@@ -18,7 +17,7 @@ class ProcessController:
         self._backend = backend
         self._logger = logger
 
-    def poll(self, processes: List[ProcessConfig]) -> Dict[str, List[ProcessInfo]]:
+    def poll(self, processes: list[ProcessConfig]) -> dict[str, list[ProcessInfo]]:
         """Group the running instances of each tracked source, keyed by
         normalised path.
 
@@ -36,7 +35,7 @@ class ProcessController:
             self._logger.error(f"Could not scan running processes: {exc}")
             raise
 
-    def list_running_processes(self) -> List[ProcessInfo]:
+    def list_running_processes(self) -> list[ProcessInfo]:
         """Enumerate every running process, for the Add Process dialog. Re-raises
         for the reason list_installed_services does: an empty list and a failed
         enumeration look identical to the dialog otherwise."""

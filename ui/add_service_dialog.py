@@ -1,4 +1,3 @@
-from typing import List, Set
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHeaderView, QTableWidget, QTableWidgetItem
@@ -23,7 +22,7 @@ class AddServiceDialog(PickerDialog):
     to clear clutter while searching, not a saved preference.
     """
 
-    def __init__(self, controller, existing_names: Set[str], refresh_seconds: float, parent=None):
+    def __init__(self, controller, existing_names: set[str], refresh_seconds: float, parent=None):
         # Assigned after super().__init__(), not before — see PickerDialog.
         super().__init__(
             title="Add Service",
@@ -37,7 +36,7 @@ class AddServiceDialog(PickerDialog):
         self._existing_names = set(existing_names)
 
     @property
-    def services_to_add(self) -> List[ServiceConfig]:
+    def services_to_add(self) -> list[ServiceConfig]:
         return self.to_add
 
     def _setup_columns(self, table: QTableWidget) -> None:
@@ -77,7 +76,7 @@ class AddServiceDialog(PickerDialog):
     def _is_addable(self, svc: InstalledService) -> bool:
         return svc.name not in self._existing_names
 
-    def _configs_for(self, services: List[InstalledService]) -> List[ServiceConfig]:
+    def _configs_for(self, services: list[InstalledService]) -> list[ServiceConfig]:
         # Names are unique on the machine, so there is nothing to deduplicate.
         return [self._to_service_config(svc) for svc in services]
 
