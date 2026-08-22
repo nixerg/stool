@@ -389,7 +389,6 @@ def test_main_leaves_absolute_log_file_untouched(monkeypatch, tmp_path):
 
 # --- frozen (PyInstaller) behaviour -----------------------------------------
 
-import os
 
 from main import default_config_path, relaunch_as_admin
 

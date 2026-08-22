@@ -16,7 +16,6 @@ from logger import setup_logging
 def _qapp():
     if not QT_AVAILABLE:
         pytest.skip("PySide6 not importable in this environment")
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     yield app
 

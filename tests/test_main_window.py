@@ -1,4 +1,3 @@
-import os
 import re
 import threading
 import time
@@ -23,7 +22,6 @@ from worker import PollResult
 def _qapp():
     if not QT_AVAILABLE:
         pytest.skip("PySide6 not importable in this environment")
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     yield app
 

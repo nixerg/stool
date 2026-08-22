@@ -1,4 +1,3 @@
-import os
 import pytest
 
 QT_AVAILABLE = True
@@ -18,7 +17,6 @@ from worker import PollWorker, ActionWorker, ActionWaitBridge, PollResult
 def _qapp():
     if not QT_AVAILABLE:
         pytest.skip("PySide6 not importable in this environment")
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     yield app
 

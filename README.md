@@ -342,5 +342,8 @@ where the shortcut that launched it points. `--config <path>` still overrides.
 
 ```
 pip install -r requirements-dev.txt
-QT_QPA_PLATFORM=offscreen pytest -v
+pytest -v
 ```
+
+The tests run Qt headless: `conftest.py` selects the offscreen platform before
+any test imports Qt, so plain `pytest` opens no windows.
