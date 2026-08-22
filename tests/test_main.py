@@ -153,10 +153,50 @@ def test_main_returns_nonzero_when_relaunch_fails(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr("main.is_admin", lambda: False)
     monkeypatch.setattr("main.relaunch_as_admin", lambda config_path: 5)
+    fake_message_box(monkeypatch)
 
     exit_code = main([])
 
     assert exit_code != 0
+
+
+def fake_message_box(monkeypatch):
+    boxes = []
+    import ctypes
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        types.SimpleNamespace(user32=types.SimpleNamespace(MessageBoxW=lambda *a: boxes.append(a))),
+        raising=False,
+    )
+    return boxes
+
+
+def test_main_explains_a_failed_relaunch_instead_of_vanishing(monkeypatch):
+    """There is no console after an elevated relaunch attempt and no QApplication
+    yet, so a failed one must put its own dialog up before exiting."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("main.is_admin", lambda: False)
+    monkeypatch.setattr("main.relaunch_as_admin", lambda config_path: 5)
+    boxes = fake_message_box(monkeypatch)
+
+    assert main([]) == 1
+    assert len(boxes) == 1
+    assert "administrator" in boxes[0][1].lower()
+
+
+def test_main_treats_a_cancelled_uac_prompt_as_a_failed_relaunch(monkeypatch):
+    """For the runas verb ShellExecuteW reports a declined elevation prompt as
+    ERROR_CANCELLED (1223), which is above the <= 32 failure threshold — without
+    the special case it reads as success and the app exits 0 having done nothing."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("main.is_admin", lambda: False)
+    monkeypatch.setattr("main.relaunch_as_admin", lambda config_path: 1223)
+    boxes = fake_message_box(monkeypatch)
+
+    assert main([]) != 0
+    assert len(boxes) == 1
+    assert "permission" in boxes[0][1].lower()
 
 
 def _unexpected_relaunch():

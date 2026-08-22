@@ -17,6 +17,35 @@ from ui.main_window import MainWindow
 # ShellExecuteW returns a value <= 32 to indicate failure (e.g. SE_ERR_ACCESSDENIED
 # == 5 when the user cancels the UAC prompt).
 _SHELL_EXECUTE_MAX_ERROR = 32
+# ...but for the "runas" verb a declined elevation prompt is reported as
+# ERROR_CANCELLED instead, which is above that threshold and must not be read
+# as the instance handle of a successful launch.
+_ERROR_CANCELLED = 1223
+
+
+def _relaunch_succeeded(result: int) -> bool:
+    return _SHELL_EXECUTE_MAX_ERROR < result != _ERROR_CANCELLED
+
+
+def _report_relaunch_failure(result: int) -> None:
+    """Say why nothing opened, then leave.
+
+    This runs before any QApplication exists -- the app is only built once
+    elevated -- so there is no QMessageBox to call and no console for a
+    traceback to land in; MessageBoxW works without either."""
+    import ctypes
+
+    if result == _ERROR_CANCELLED:
+        detail = "Administrator permission was not granted."
+    else:
+        detail = f"Windows refused to start the app (error {result})."
+    ctypes.windll.user32.MessageBoxW(
+        None,
+        f"{detail}\n\n"
+        "Windows Services Control needs administrator rights to control services.",
+        "Windows Services Control",
+        0x00000010,  # MB_ICONERROR
+    )
 
 
 def is_admin() -> bool:
@@ -91,7 +120,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if sys.platform == "win32" and not is_admin():
         result = relaunch_as_admin(config_path)
-        if result <= _SHELL_EXECUTE_MAX_ERROR:
+        if not _relaunch_succeeded(result):
+            # A declined prompt or a refused relaunch otherwise closes the app
+            # with nothing on screen and no console to explain it.
+            _report_relaunch_failure(result)
             return 1
         return 0
 
