@@ -91,9 +91,9 @@ def test_table_populated_from_config(qtbot):
     window = MainWindow(app_config, StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    assert window.table.rowCount() == 2
-    assert window.table.item(0, 0).text() == "Print Spooler"
-    assert window.table.item(1, 0).text() == "My Custom Service"
+    assert window.services_panel.table.rowCount() == 2
+    assert window.services_panel.table.item(0, 0).text() == "Print Spooler"
+    assert window.services_panel.table.item(1, 0).text() == "My Custom Service"
 
 
 def test_window_starts_at_configured_size(qtbot):
@@ -120,12 +120,12 @@ def test_poll_result_updates_pid_and_status_columns(qtbot):
     window = MainWindow(app_config, controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    window.refresh_button.click()
+    window.services_panel.refresh_button.click()
     qtbot.waitUntil(lambda: pid_text(window, 0) == "4210", timeout=2000)
 
-    assert window.table.item(0, 2).text() == "Running"
+    assert window.services_panel.table.item(0, 2).text() == "Running"
     assert pid_text(window, 1) == "—"
-    assert window.table.item(1, 2).text() == "Stopped"
+    assert window.services_panel.table.item(1, 2).text() == "Stopped"
 
 
 def test_log_emitter_appends_to_log_view(qtbot):
@@ -181,7 +181,7 @@ def test_row_stop_button_calls_controller_and_refreshes(qtbot):
     window = MainWindow(app_config, controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    stop_button = window.table.cellWidget(0, 3).findChild(object, "stop_button")
+    stop_button = window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button")
     stop_button.click()
 
     qtbot.waitUntil(lambda: controller.stop_calls == ["Spooler"], timeout=2000)
@@ -196,7 +196,7 @@ def test_stop_all_button_shows_confirmation_and_calls_controller(qtbot, monkeypa
     window = MainWindow(app_config, controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    window.stop_all_button.click()
+    window.services_panel.stop_all_button.click()
 
     qtbot.waitUntil(lambda: controller.stop_all_calls == [["Spooler", "MyCustomSvc"]], timeout=2000)
 
@@ -210,7 +210,7 @@ def test_stop_all_button_cancelled_does_not_call_controller(qtbot, monkeypatch):
     window = MainWindow(app_config, controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    window.stop_all_button.click()
+    window.services_panel.stop_all_button.click()
 
     assert controller.stop_all_calls == []
 
@@ -227,10 +227,10 @@ def test_not_installed_service_disables_row_buttons(qtbot):
     window = MainWindow(app_config, controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    window.refresh_button.click()
-    qtbot.waitUntil(lambda: window.table.item(1, 2).text() == "Not Installed", timeout=2000)
+    window.services_panel.refresh_button.click()
+    qtbot.waitUntil(lambda: window.services_panel.table.item(1, 2).text() == "Not Installed", timeout=2000)
 
-    actions_widget = window.table.cellWidget(1, 3)
+    actions_widget = window.services_panel.table.cellWidget(1, 3)
     for object_name in ("stop_button", "start_button", "restart_button"):
         button = actions_widget.findChild(object, object_name)
         assert button.isEnabled() is False
@@ -252,18 +252,18 @@ def test_row_action_disables_bulk_buttons_until_it_finishes(qtbot):
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    stop_button = window.table.cellWidget(0, 3).findChild(object, "stop_button")
+    stop_button = window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button")
     stop_button.click()
 
-    assert window.stop_all_button.isEnabled() is False
-    assert window.start_all_button.isEnabled() is False
-    assert window.restart_all_button.isEnabled() is False
+    assert window.services_panel.stop_all_button.isEnabled() is False
+    assert window.services_panel.start_all_button.isEnabled() is False
+    assert window.services_panel.restart_all_button.isEnabled() is False
 
     release.set()
 
-    qtbot.waitUntil(lambda: window.stop_all_button.isEnabled(), timeout=5000)
-    assert window.start_all_button.isEnabled() is True
-    assert window.restart_all_button.isEnabled() is True
+    qtbot.waitUntil(lambda: window.services_panel.stop_all_button.isEnabled(), timeout=5000)
+    assert window.services_panel.start_all_button.isEnabled() is True
+    assert window.services_panel.restart_all_button.isEnabled() is True
 
 
 def test_bulk_buttons_stay_disabled_while_another_row_action_is_in_flight(qtbot):
@@ -281,15 +281,15 @@ def test_bulk_buttons_stay_disabled_while_another_row_action_is_in_flight(qtbot)
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    window.table.cellWidget(1, 3).findChild(object, "stop_button").click()
-    window.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(1, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button").click()
 
     # Row 0 finishes immediately, but row 1 is still running: bulk stays disabled.
-    qtbot.waitUntil(lambda: "Spooler" not in window._busy_services, timeout=5000)
-    assert window.stop_all_button.isEnabled() is False
+    qtbot.waitUntil(lambda: "Spooler" not in window.services_panel._busy_services, timeout=5000)
+    assert window.services_panel.stop_all_button.isEnabled() is False
 
     release.set()
-    qtbot.waitUntil(lambda: window.stop_all_button.isEnabled(), timeout=5000)
+    qtbot.waitUntil(lambda: window.services_panel.stop_all_button.isEnabled(), timeout=5000)
 
 
 def test_close_event_does_not_crash_with_workers_running(qtbot):
@@ -299,7 +299,7 @@ def test_close_event_does_not_crash_with_workers_running(qtbot):
     qtbot.addWidget(window)
     window.show()
 
-    window.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button").click()
     window.close()
 
     assert window.isVisible() is False
@@ -311,7 +311,8 @@ def test_actions_column_resizes_to_contents(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    assert window.table.horizontalHeader().sectionResizeMode(3) == QHeaderView.ResizeMode.ResizeToContents
+    header = window.services_panel.table.horizontalHeader()
+    assert header.sectionResizeMode(3) == QHeaderView.ResizeMode.ResizeToContents
 
 
 def test_the_table_elides_rather_than_wrapping(qtbot):
@@ -321,7 +322,7 @@ def test_the_table_elides_rather_than_wrapping(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    assert window.table.wordWrap() is False
+    assert window.services_panel.table.wordWrap() is False
 
 
 def test_the_text_columns_are_draggable(qtbot):
@@ -332,7 +333,7 @@ def test_the_text_columns_are_draggable(qtbot):
 
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
-    header = window.table.horizontalHeader()
+    header = window.services_panel.table.horizontalHeader()
 
     assert header.sectionResizeMode(_PID_COL) == QHeaderView.ResizeMode.Interactive
     assert header.sectionResizeMode(_STATUS_COL) == QHeaderView.ResizeMode.Interactive
@@ -341,7 +342,7 @@ def test_the_text_columns_are_draggable(qtbot):
 
 def test_status_column_color_matches_status(qtbot):
     from ui.main_window import MainWindow
-    from ui.main_window import _STATUS_COLORS
+    from ui.services_panel import _STATUS_COLORS
 
     app_config = make_app_config()
     controller = StubController()
@@ -352,11 +353,11 @@ def test_status_column_color_matches_status(qtbot):
     window = MainWindow(app_config, controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    window.refresh_button.click()
-    qtbot.waitUntil(lambda: window.table.item(0, 2).text() == "Running", timeout=2000)
+    window.services_panel.refresh_button.click()
+    qtbot.waitUntil(lambda: window.services_panel.table.item(0, 2).text() == "Running", timeout=2000)
 
-    running_color = window.table.item(0, 2).foreground().color()
-    stopped_color = window.table.item(1, 2).foreground().color()
+    running_color = window.services_panel.table.item(0, 2).foreground().color()
+    stopped_color = window.services_panel.table.item(1, 2).foreground().color()
 
     assert running_color == _STATUS_COLORS[ServiceStatus.RUNNING]
     assert stopped_color == _STATUS_COLORS[ServiceStatus.STOPPED]
@@ -378,7 +379,6 @@ def stub_dialog(monkeypatch, services_to_add, accepted=True):
     """Replaces the dialog MainWindow opens with a fake that returns a fixed
     outcome. The real dialog has its own tests; this covers the wiring around it."""
     from PySide6.QtWidgets import QDialog
-    import ui.main_window as main_window_module
 
     calls = []
 
@@ -393,7 +393,7 @@ def stub_dialog(monkeypatch, services_to_add, accepted=True):
         def exec(self):
             return QDialog.DialogCode.Accepted if accepted else QDialog.DialogCode.Rejected
 
-    monkeypatch.setattr(main_window_module, "AddServiceDialog", FakeDialog)
+    monkeypatch.setattr("ui.services_panel.AddServiceDialog", FakeDialog)
     return calls
 
 
@@ -403,7 +403,7 @@ def test_add_service_button_is_present_and_enabled(qtbot, tmp_path):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    assert window.add_service_button.isEnabled() is True
+    assert window.services_panel.add_service_button.isEnabled() is True
 
 
 def test_adding_a_service_appends_a_table_row(qtbot, tmp_path, monkeypatch):
@@ -413,11 +413,11 @@ def test_adding_a_service_appends_a_table_row(qtbot, tmp_path, monkeypatch):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.add_service_button.click()
+    window.services_panel.add_service_button.click()
 
-    assert window.table.rowCount() == 3
-    assert window.table.item(2, 0).text() == "Windows Time"
-    assert window.table.item(2, 2).text() == "Unknown"
+    assert window.services_panel.table.rowCount() == 3
+    assert window.services_panel.table.item(2, 0).text() == "Windows Time"
+    assert window.services_panel.table.item(2, 2).text() == "Unknown"
 
 
 def test_adding_a_service_writes_it_to_the_config_file(qtbot, tmp_path, monkeypatch):
@@ -429,7 +429,7 @@ def test_adding_a_service_writes_it_to_the_config_file(qtbot, tmp_path, monkeypa
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
     qtbot.addWidget(window)
 
-    window.add_service_button.click()
+    window.services_panel.add_service_button.click()
 
     raw = json.loads(open(config_path, encoding="utf-8").read())
     assert raw["services"][-1] == {"name": "W32Time", "display_name": "Windows Time"}
@@ -443,7 +443,7 @@ def test_added_service_is_included_in_the_next_poll(qtbot, tmp_path, monkeypatch
     window = MainWindow(make_app_config(), controller, QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.add_service_button.click()
+    window.services_panel.add_service_button.click()
 
     qtbot.waitUntil(lambda: "W32Time" in controller.polled_names, timeout=2000)
 
@@ -456,8 +456,8 @@ def test_added_service_row_has_working_action_buttons(qtbot, tmp_path, monkeypat
     window = MainWindow(make_app_config(), controller, QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.add_service_button.click()
-    window.table.cellWidget(2, 3).findChild(object, "stop_button").click()
+    window.services_panel.add_service_button.click()
+    window.services_panel.table.cellWidget(2, 3).findChild(object, "stop_button").click()
 
     qtbot.waitUntil(lambda: controller.stop_calls == ["W32Time"], timeout=2000)
 
@@ -472,10 +472,10 @@ def test_adding_multiple_services_appends_all_of_them(qtbot, tmp_path, monkeypat
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.add_service_button.click()
+    window.services_panel.add_service_button.click()
 
-    assert window.table.rowCount() == 4
-    assert window.table.item(3, 0).text() == "DHCP Client"
+    assert window.services_panel.table.rowCount() == 4
+    assert window.services_panel.table.item(3, 0).text() == "DHCP Client"
 
 
 def test_cancelled_dialog_adds_nothing(qtbot, tmp_path, monkeypatch):
@@ -487,9 +487,9 @@ def test_cancelled_dialog_adds_nothing(qtbot, tmp_path, monkeypatch):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.add_service_button.click()
+    window.services_panel.add_service_button.click()
 
-    assert window.table.rowCount() == 2
+    assert window.services_panel.table.rowCount() == 2
 
 
 def test_dialog_is_told_which_services_are_already_controlled(qtbot, tmp_path, monkeypatch):
@@ -501,7 +501,7 @@ def test_dialog_is_told_which_services_are_already_controlled(qtbot, tmp_path, m
     window = MainWindow(app_config, StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.add_service_button.click()
+    window.services_panel.add_service_button.click()
 
     assert calls[0]["existing_names"] == {"Spooler", "MyCustomSvc"}
     assert calls[0]["refresh_seconds"] == 7
@@ -514,16 +514,15 @@ def test_service_already_controlled_is_not_added_twice(qtbot, tmp_path, monkeypa
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.add_service_button.click()
+    window.services_panel.add_service_button.click()
 
-    assert window.table.rowCount() == 2
+    assert window.services_panel.table.rowCount() == 2
 
 
 def test_config_write_failure_warns_but_keeps_the_service_for_this_session(
     qtbot, tmp_path, monkeypatch
 ):
     from ui.main_window import MainWindow
-    import ui.main_window as main_window_module
     from config import ConfigError
 
     stub_dialog(monkeypatch, [ServiceConfig(name="W32Time", display_name="Windows Time")])
@@ -531,7 +530,7 @@ def test_config_write_failure_warns_but_keeps_the_service_for_this_session(
     def boom(path, services):
         raise ConfigError("config.json is read-only")
 
-    monkeypatch.setattr(main_window_module, "append_services_to_config", boom)
+    monkeypatch.setattr("ui.services_panel.append_services_to_config", boom)
     warnings = []
     monkeypatch.setattr(
         QMessageBox, "warning", staticmethod(lambda *a, **k: warnings.append(a[2]))
@@ -540,9 +539,9 @@ def test_config_write_failure_warns_but_keeps_the_service_for_this_session(
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.add_service_button.click()
+    window.services_panel.add_service_button.click()
 
-    assert window.table.rowCount() == 3
+    assert window.services_panel.table.rowCount() == 3
     assert "read-only" in warnings[0]
 
 
@@ -561,12 +560,12 @@ def test_add_service_button_is_disabled_while_a_row_action_runs(qtbot, tmp_path)
     )
     qtbot.addWidget(window)
 
-    window.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button").click()
 
-    assert window.add_service_button.isEnabled() is False
+    assert window.services_panel.add_service_button.isEnabled() is False
 
     release.set()
-    qtbot.waitUntil(lambda: window.add_service_button.isEnabled(), timeout=5000)
+    qtbot.waitUntil(lambda: window.services_panel.add_service_button.isEnabled(), timeout=5000)
 
 
 # --- removing a service -----------------------------------------------------
@@ -581,7 +580,7 @@ _THREE_SERVICES = (
 
 
 def remove_button(window, row):
-    return window.table.cellWidget(row, _REMOVE_COL).findChild(object, "remove_button")
+    return window.services_panel.table.cellWidget(row, _REMOVE_COL).findChild(object, "remove_button")
 
 
 def confirm(monkeypatch, answer=True):
@@ -598,9 +597,9 @@ def test_remove_button_removes_the_row_and_the_service(qtbot, tmp_path, monkeypa
 
     remove_button(window, 0).click()
 
-    assert window.table.rowCount() == 1
-    assert window.table.item(0, 0).text() == "My Custom Service"
-    assert [svc.name for svc in window._services] == ["MyCustomSvc"]
+    assert window.services_panel.table.rowCount() == 1
+    assert window.services_panel.table.item(0, 0).text() == "My Custom Service"
+    assert [svc.name for svc in window.services_panel._services] == ["MyCustomSvc"]
 
 
 def test_remove_button_cancelled_removes_nothing(qtbot, tmp_path, monkeypatch):
@@ -612,8 +611,8 @@ def test_remove_button_cancelled_removes_nothing(qtbot, tmp_path, monkeypatch):
 
     remove_button(window, 0).click()
 
-    assert window.table.rowCount() == 2
-    assert [svc.name for svc in window._services] == ["Spooler", "MyCustomSvc"]
+    assert window.services_panel.table.rowCount() == 2
+    assert [svc.name for svc in window.services_panel._services] == ["Spooler", "MyCustomSvc"]
 
 
 def test_remove_writes_the_config_file(qtbot, tmp_path, monkeypatch):
@@ -649,9 +648,9 @@ def test_removing_a_middle_row_keeps_the_other_rows_actions_correct(qtbot, tmp_p
 
     remove_button(window, 1).click()
 
-    assert [window.table.item(r, 0).text() for r in range(2)] == ["Print Spooler", "Windows Time"]
+    assert [window.services_panel.table.item(r, 0).text() for r in range(2)] == ["Print Spooler", "Windows Time"]
 
-    window.table.cellWidget(1, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(1, 3).findChild(object, "stop_button").click()
 
     qtbot.waitUntil(lambda: controller.stop_calls == ["W32Time"], timeout=2000)
 
@@ -675,9 +674,9 @@ def test_removing_a_row_keeps_the_poll_updating_the_right_rows(qtbot, tmp_path, 
     qtbot.addWidget(window)
 
     remove_button(window, 1).click()
-    window.refresh_button.click()
+    window.services_panel.refresh_button.click()
 
-    qtbot.waitUntil(lambda: window.table.item(1, 2).text() == "Stopped", timeout=2000)
+    qtbot.waitUntil(lambda: window.services_panel.table.item(1, 2).text() == "Stopped", timeout=2000)
     assert pid_text(window, 0) == "4210"
     assert "MyCustomSvc" not in controller.polled_names
 
@@ -691,7 +690,7 @@ def test_removed_service_is_dropped_from_the_next_poll(qtbot, tmp_path, monkeypa
     qtbot.addWidget(window)
 
     remove_button(window, 0).click()
-    window.refresh_button.click()
+    window.services_panel.refresh_button.click()
 
     qtbot.waitUntil(lambda: controller.polled_names == ["MyCustomSvc"], timeout=2000)
 
@@ -713,7 +712,7 @@ def test_remove_button_is_disabled_while_a_row_action_runs(qtbot, tmp_path):
     )
     qtbot.addWidget(window)
 
-    window.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button").click()
 
     assert remove_button(window, 0).isEnabled() is False
     assert remove_button(window, 1).isEnabled() is False
@@ -736,13 +735,13 @@ def test_removing_the_last_service_empties_the_table_and_disables_bulk(qtbot, tm
 
     remove_button(window, 0).click()
 
-    assert window.table.rowCount() == 0
-    assert window._services == []
-    assert window.stop_all_button.isEnabled() is False
-    assert window.start_all_button.isEnabled() is False
-    assert window.restart_all_button.isEnabled() is False
+    assert window.services_panel.table.rowCount() == 0
+    assert window.services_panel._services == []
+    assert window.services_panel.stop_all_button.isEnabled() is False
+    assert window.services_panel.start_all_button.isEnabled() is False
+    assert window.services_panel.restart_all_button.isEnabled() is False
     # Adding is the only way back out of an empty list, so it stays available.
-    assert window.add_service_button.isEnabled() is True
+    assert window.services_panel.add_service_button.isEnabled() is True
 
 
 def test_adding_a_service_to_an_empty_list_re_enables_bulk(qtbot, tmp_path, monkeypatch):
@@ -759,17 +758,16 @@ def test_adding_a_service_to_an_empty_list_re_enables_bulk(qtbot, tmp_path, monk
     qtbot.addWidget(window)
 
     remove_button(window, 0).click()
-    window.add_service_button.click()
+    window.services_panel.add_service_button.click()
 
-    assert window.table.rowCount() == 1
-    assert window.stop_all_button.isEnabled() is True
+    assert window.services_panel.table.rowCount() == 1
+    assert window.services_panel.stop_all_button.isEnabled() is True
 
 
 def test_remove_config_write_failure_warns_but_removes_for_this_session(
     qtbot, tmp_path, monkeypatch
 ):
     from ui.main_window import MainWindow
-    import ui.main_window as main_window_module
     from config import ConfigError
 
     confirm(monkeypatch)
@@ -777,7 +775,7 @@ def test_remove_config_write_failure_warns_but_removes_for_this_session(
     def boom(path, name):
         raise ConfigError("config.json is read-only")
 
-    monkeypatch.setattr(main_window_module, "remove_service_from_config", boom)
+    monkeypatch.setattr("ui.services_panel.remove_service_from_config", boom)
     warnings = []
     monkeypatch.setattr(
         QMessageBox, "warning", staticmethod(lambda *a, **k: warnings.append(a[2]))
@@ -788,7 +786,7 @@ def test_remove_config_write_failure_warns_but_removes_for_this_session(
 
     remove_button(window, 0).click()
 
-    assert window.table.rowCount() == 1
+    assert window.services_panel.table.rowCount() == 1
     assert "read-only" in warnings[0]
 
 
@@ -798,9 +796,9 @@ def test_remove_column_resizes_to_contents(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    assert window.table.columnCount() == 5
+    assert window.services_panel.table.columnCount() == 5
     assert (
-        window.table.horizontalHeader().sectionResizeMode(_REMOVE_COL)
+        window.services_panel.table.horizontalHeader().sectionResizeMode(_REMOVE_COL)
         == QHeaderView.ResizeMode.ResizeToContents
     )
 
@@ -818,8 +816,8 @@ def test_not_installed_service_still_allows_removal(qtbot, tmp_path):
     window = MainWindow(make_app_config(), controller, QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.refresh_button.click()
-    qtbot.waitUntil(lambda: window.table.item(0, 2).text() == "Not Installed", timeout=2000)
+    window.services_panel.refresh_button.click()
+    qtbot.waitUntil(lambda: window.services_panel.table.item(0, 2).text() == "Not Installed", timeout=2000)
 
     assert remove_button(window, 0).isEnabled() is True
 
@@ -837,9 +835,9 @@ def test_table_and_log_live_in_a_splitter(qtbot):
     assert window.splitter.widget(1).isAncestorOf(window.log_view)
     # The table pane carries the buttons that act on the table, so they travel
     # with it rather than staying pinned above the log.
-    assert window.splitter.widget(0).isAncestorOf(window.table)
-    assert window.splitter.widget(0).isAncestorOf(window.add_service_button)
-    assert window.splitter.widget(0).isAncestorOf(window.stop_all_button)
+    assert window.splitter.widget(0).isAncestorOf(window.services_panel.table)
+    assert window.splitter.widget(0).isAncestorOf(window.services_panel.add_service_button)
+    assert window.splitter.widget(0).isAncestorOf(window.services_panel.stop_all_button)
     # The Clear button acts on the log, so it travels with the log pane.
     assert window.splitter.widget(1).isAncestorOf(window.clear_log_button)
 
@@ -942,7 +940,7 @@ def test_row_action_buttons_show_icons_instead_of_text(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    actions_widget = window.table.cellWidget(0, 3)
+    actions_widget = window.services_panel.table.cellWidget(0, 3)
     for object_name, tooltip in (
         ("stop_button", "Stop"),
         ("start_button", "Start"),
@@ -960,9 +958,9 @@ def test_bulk_buttons_keep_their_text_labels(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    assert window.stop_all_button.text() == "Stop All"
-    assert window.start_all_button.text() == "Start All"
-    assert window.restart_all_button.text() == "Restart All"
+    assert window.services_panel.stop_all_button.text() == "Stop All"
+    assert window.services_panel.start_all_button.text() == "Start All"
+    assert window.services_panel.restart_all_button.text() == "Restart All"
 
 
 def test_bulk_action_brackets_its_log_lines(qtbot, monkeypatch, caplog):
@@ -978,8 +976,8 @@ def test_bulk_action_brackets_its_log_lines(qtbot, monkeypatch, caplog):
     qtbot.addWidget(window)
 
     with caplog.at_level(logging.INFO, logger="service_control"):
-        window.stop_all_button.click()
-        qtbot.waitUntil(lambda: window.stop_all_button.isEnabled(), timeout=5000)
+        window.services_panel.stop_all_button.click()
+        qtbot.waitUntil(lambda: window.services_panel.stop_all_button.isEnabled(), timeout=5000)
 
     messages = [record.message for record in caplog.records]
     assert "--- Stop All: 2 services ---" in messages
@@ -1004,8 +1002,8 @@ def test_bulk_summary_counts_failures(qtbot, monkeypatch, caplog):
     qtbot.addWidget(window)
 
     with caplog.at_level(logging.INFO, logger="service_control"):
-        window.stop_all_button.click()
-        qtbot.waitUntil(lambda: window.stop_all_button.isEnabled(), timeout=5000)
+        window.services_panel.stop_all_button.click()
+        qtbot.waitUntil(lambda: window.services_panel.stop_all_button.isEnabled(), timeout=5000)
 
     assert "Stop All: 1 succeeded, 1 failed" in [r.message for r in caplog.records]
 
@@ -1026,8 +1024,8 @@ def test_bulk_summary_reports_an_action_that_raised(qtbot, monkeypatch, caplog):
     qtbot.addWidget(window)
 
     with caplog.at_level(logging.INFO, logger="service_control"):
-        window.stop_all_button.click()
-        qtbot.waitUntil(lambda: window.stop_all_button.isEnabled(), timeout=5000)
+        window.services_panel.stop_all_button.click()
+        qtbot.waitUntil(lambda: window.services_panel.stop_all_button.isEnabled(), timeout=5000)
 
     assert any(
         r.message == "Stop All: failed: rpc server unavailable" for r in caplog.records
@@ -1043,7 +1041,7 @@ def test_table_cells_cannot_be_selected(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    assert window.table.selectionMode() == QAbstractItemView.SelectionMode.NoSelection
+    assert window.services_panel.table.selectionMode() == QAbstractItemView.SelectionMode.NoSelection
 
 
 def test_unchanged_splitter_position_does_not_rewrite_the_config(qtbot, tmp_path, monkeypatch):
@@ -1091,7 +1089,7 @@ _NAME_COL, _PID_COL, _STATUS_COL = 0, 1, 2
 def pid_label(window, row):
     from PySide6.QtWidgets import QLabel
 
-    return window.table.cellWidget(row, _PID_COL).findChild(QLabel, "pid_label")
+    return window.services_panel.table.cellWidget(row, _PID_COL).findChild(QLabel, "pid_label")
 
 
 def pid_text(window, row):
@@ -1099,7 +1097,7 @@ def pid_text(window, row):
 
 
 def kill_button(window, row):
-    return window.table.cellWidget(row, _PID_COL).findChild(object, "kill_button")
+    return window.services_panel.table.cellWidget(row, _PID_COL).findChild(object, "kill_button")
 
 
 def poll_with_pids(qtbot, window, controller, pids):
@@ -1107,7 +1105,7 @@ def poll_with_pids(qtbot, window, controller, pids):
         name: ServiceInfo(name, ServiceStatus.RUNNING if pid else ServiceStatus.STOPPED, pid)
         for name, pid in pids.items()
     }
-    window.refresh_button.click()
+    window.services_panel.refresh_button.click()
     first = next(iter(pids))
     expected = str(pids[first]) if pids[first] else "—"
     qtbot.waitUntil(lambda: pid_text(window, 0) == expected, timeout=2000)
@@ -1120,7 +1118,7 @@ def test_service_name_column_is_editable_by_double_click(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    assert window.table.editTriggers() & QAbstractItemView.EditTrigger.DoubleClicked
+    assert window.services_panel.table.editTriggers() & QAbstractItemView.EditTrigger.DoubleClicked
 
 
 def test_only_the_name_column_is_editable(qtbot):
@@ -1130,8 +1128,8 @@ def test_only_the_name_column_is_editable(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    assert window.table.item(0, _NAME_COL).flags() & Qt.ItemFlag.ItemIsEditable
-    assert not (window.table.item(0, _STATUS_COL).flags() & Qt.ItemFlag.ItemIsEditable)
+    assert window.services_panel.table.item(0, _NAME_COL).flags() & Qt.ItemFlag.ItemIsEditable
+    assert not (window.services_panel.table.item(0, _STATUS_COL).flags() & Qt.ItemFlag.ItemIsEditable)
 
 
 def test_editing_the_name_renames_the_service(qtbot, tmp_path):
@@ -1140,10 +1138,10 @@ def test_editing_the_name_renames_the_service(qtbot, tmp_path):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.table.item(0, _NAME_COL).setText("Printing")
+    window.services_panel.table.item(0, _NAME_COL).setText("Printing")
 
-    assert window._services[0].display_name == "Printing"
-    assert window._services[1].display_name == "My Custom Service"
+    assert window.services_panel._services[0].display_name == "Printing"
+    assert window.services_panel._services[1].display_name == "My Custom Service"
 
 
 def test_editing_the_name_writes_the_config(qtbot, tmp_path):
@@ -1154,7 +1152,7 @@ def test_editing_the_name_writes_the_config(qtbot, tmp_path):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
     qtbot.addWidget(window)
 
-    window.table.item(0, _NAME_COL).setText("Printing")
+    window.services_panel.table.item(0, _NAME_COL).setText("Printing")
 
     entries = json.loads(open(config_path, encoding="utf-8").read())["services"]
     assert entries[0] == {"name": "Spooler", "display_name": "Printing"}
@@ -1166,10 +1164,10 @@ def test_a_blank_name_reverts_to_the_previous_one(qtbot, tmp_path):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.table.item(0, _NAME_COL).setText("   ")
+    window.services_panel.table.item(0, _NAME_COL).setText("   ")
 
-    assert window.table.item(0, _NAME_COL).text() == "Print Spooler"
-    assert window._services[0].display_name == "Print Spooler"
+    assert window.services_panel.table.item(0, _NAME_COL).text() == "Print Spooler"
+    assert window.services_panel._services[0].display_name == "Print Spooler"
 
 
 def test_surrounding_whitespace_is_trimmed_from_a_new_name(qtbot, tmp_path):
@@ -1178,10 +1176,10 @@ def test_surrounding_whitespace_is_trimmed_from_a_new_name(qtbot, tmp_path):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
 
-    window.table.item(0, _NAME_COL).setText("  Printing  ")
+    window.services_panel.table.item(0, _NAME_COL).setText("  Printing  ")
 
-    assert window.table.item(0, _NAME_COL).text() == "Printing"
-    assert window._services[0].display_name == "Printing"
+    assert window.services_panel.table.item(0, _NAME_COL).text() == "Printing"
+    assert window.services_panel._services[0].display_name == "Printing"
 
 
 def test_renaming_a_service_not_yet_in_the_config_still_renames_it(qtbot, tmp_path):
@@ -1193,13 +1191,12 @@ def test_renaming_a_service_not_yet_in_the_config_still_renames_it(qtbot, tmp_pa
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
     qtbot.addWidget(window)
 
-    window.table.item(1, _NAME_COL).setText("Renamed")
+    window.services_panel.table.item(1, _NAME_COL).setText("Renamed")
 
-    assert window._services[1].display_name == "Renamed"
+    assert window.services_panel._services[1].display_name == "Renamed"
 
 
 def test_rename_config_write_failure_warns_but_keeps_the_name(qtbot, tmp_path, monkeypatch):
-    import ui.main_window as main_window_module
     from config import ConfigError
     from ui.main_window import MainWindow
 
@@ -1209,14 +1206,14 @@ def test_rename_config_write_failure_warns_but_keeps_the_name(qtbot, tmp_path, m
     def boom(*args, **kwargs):
         raise ConfigError("disk is full")
 
-    monkeypatch.setattr(main_window_module, "update_service_display_name", boom)
+    monkeypatch.setattr("ui.services_panel.update_service_display_name", boom)
     warnings = []
     monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: warnings.append(a)))
 
-    window.table.item(0, _NAME_COL).setText("Printing")
+    window.services_panel.table.item(0, _NAME_COL).setText("Printing")
 
     assert warnings, "the failed write was not reported"
-    assert window._services[0].display_name == "Printing"
+    assert window.services_panel._services[0].display_name == "Printing"
 
 
 def test_poll_updates_do_not_disturb_the_service_names(qtbot):
@@ -1228,8 +1225,8 @@ def test_poll_updates_do_not_disturb_the_service_names(qtbot):
 
     poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
 
-    assert window.table.item(0, _NAME_COL).text() == "Print Spooler"
-    assert window._services[0].display_name == "Print Spooler"
+    assert window.services_panel.table.item(0, _NAME_COL).text() == "Print Spooler"
+    assert window.services_panel._services[0].display_name == "Print Spooler"
 
 
 def test_pid_column_shows_the_pid_next_to_a_kill_button(qtbot):
@@ -1286,16 +1283,17 @@ def test_removing_a_service_forgets_everything_keyed_by_its_name(qtbot, tmp_path
     window = MainWindow(make_app_config(), controller, QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
     poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
-    window._last_status["Spooler"] = ServiceStatus.RUNNING
-    window._action_deadlines["Spooler"] = ("graceful", time.monotonic() + 30)
-    window._action_waits["Spooler"] = object()
-    window._busy_services.add("Spooler")
+    window.services_panel._last_status["Spooler"] = ServiceStatus.RUNNING
+    window.services_panel._action_deadlines["Spooler"] = ("graceful", time.monotonic() + 30)
+    window.services_panel._action_waits["Spooler"] = object()
+    window.services_panel._busy_services.add("Spooler")
 
     remove_button(window, 0).click()
 
-    for state in (window._pids, window._last_status, window._action_waits, window._action_deadlines):
+    panel = window.services_panel
+    for state in (panel._pids, panel._last_status, panel._action_waits, panel._action_deadlines):
         assert "Spooler" not in state
-    assert "Spooler" not in window._busy_services
+    assert "Spooler" not in window.services_panel._busy_services
 
 
 def test_a_pid_that_changes_under_the_confirmation_is_not_killed(qtbot, monkeypatch):
@@ -1310,7 +1308,7 @@ def test_a_pid_that_changes_under_the_confirmation_is_not_killed(qtbot, monkeypa
     poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
 
     def answer_yes_after_a_poll_lands(*a, **k):
-        window._pids["Spooler"] = 9999
+        window.services_panel._pids["Spooler"] = 9999
         return QMessageBox.StandardButton.Yes
 
     monkeypatch.setattr(QMessageBox, "question", staticmethod(answer_yes_after_a_poll_lands))
@@ -1349,7 +1347,7 @@ def test_kill_button_is_disabled_while_a_row_action_runs(qtbot):
     qtbot.addWidget(window)
     poll_with_pids(qtbot, window, controller, {"Spooler": 4210, "MyCustomSvc": None})
 
-    window.table.cellWidget(0, 3).findChild(object, "stop_button").click()
+    window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button").click()
 
     assert kill_button(window, 0).isEnabled() is False
     release.set()
@@ -1386,12 +1384,12 @@ def test_table_header_is_distinct_from_the_rows(qtbot):
     window.show()
     qtbot.waitExposed(window)
 
-    header = window.table.horizontalHeader()
+    header = window.services_panel.table.horizontalHeader()
     image = QImage(header.size(), QImage.Format.Format_ARGB32)
     header.render(image)
     header_color = QColor(image.pixelColor(header.width() // 2, header.height() // 2))
 
-    row_color = window.table.palette().base().color()
+    row_color = window.services_panel.table.palette().base().color()
     # "Differs from", not "is darker than": on a dark palette the header is the
     # lighter of the two, and demanding darker would make dark mode a failure.
     assert abs(header_color.lightness() - row_color.lightness()) > 20, (
@@ -1403,13 +1401,13 @@ def test_the_header_follows_a_dark_palette(qtbot):
     """A pinned light grey leaves the near-white text a dark theme supplies sitting
     on it, which is how the column headings become unreadable."""
     from PySide6.QtGui import QColor, QPalette
-    from ui.main_window import _header_style
+    from ui.tables import header_style
 
     dark = QPalette()
     dark.setColor(QPalette.ColorRole.Base, QColor("#1e1e1e"))
     dark.setColor(QPalette.ColorRole.Text, QColor("#f0f0f0"))
 
-    style = _header_style(dark)
+    style = header_style(dark)
 
     background = QColor(style.split("background-color: ")[1].split(";")[0])
     assert background.lightness() > QColor("#1e1e1e").lightness()
@@ -1423,7 +1421,7 @@ def double_click_cell(qtbot, window, row, col):
     sequence does and the synthetic double-click alone does not."""
     from PySide6.QtCore import Qt
 
-    table = window.table
+    table = window.services_panel.table
     pos = table.visualRect(table.model().index(row, col)).center()
     qtbot.mousePress(table.viewport(), Qt.MouseButton.LeftButton, pos=pos)
     qtbot.mouseRelease(table.viewport(), Qt.MouseButton.LeftButton, pos=pos)
@@ -1443,7 +1441,7 @@ def test_double_clicking_a_name_opens_an_editor_in_place(qtbot):
 
     double_click_cell(qtbot, window, 0, _NAME_COL)
 
-    assert window.table.state() == QAbstractItemView.State.EditingState
+    assert window.services_panel.table.state() == QAbstractItemView.State.EditingState
 
 
 def test_double_clicking_the_status_column_does_not_open_an_editor(qtbot):
@@ -1457,7 +1455,7 @@ def test_double_clicking_the_status_column_does_not_open_an_editor(qtbot):
 
     double_click_cell(qtbot, window, 0, _STATUS_COL)
 
-    assert window.table.state() != QAbstractItemView.State.EditingState
+    assert window.services_panel.table.state() != QAbstractItemView.State.EditingState
 
 
 def test_an_edit_committed_through_the_editor_renames_the_service(qtbot, tmp_path):
@@ -1470,14 +1468,14 @@ def test_an_edit_committed_through_the_editor_renames_the_service(qtbot, tmp_pat
     qtbot.waitExposed(window)
 
     double_click_cell(qtbot, window, 0, _NAME_COL)
-    editor = window.table.focusWidget()
+    editor = window.services_panel.table.focusWidget()
     editor.setText("Printing")
     qtbot.keyClick(editor, Qt.Key.Key_Return)
     # The delegate commits the editor through a queued call, so the rename only
     # lands once the event loop has turned over.
-    qtbot.waitUntil(lambda: window.table.item(0, _NAME_COL).text() == "Printing", timeout=2000)
+    qtbot.waitUntil(lambda: window.services_panel.table.item(0, _NAME_COL).text() == "Printing", timeout=2000)
 
-    assert window._services[0].display_name == "Printing"
+    assert window.services_panel._services[0].display_name == "Printing"
 
 
 def test_an_edit_abandoned_with_escape_keeps_the_old_name(qtbot, tmp_path):
@@ -1490,13 +1488,13 @@ def test_an_edit_abandoned_with_escape_keeps_the_old_name(qtbot, tmp_path):
     qtbot.waitExposed(window)
 
     double_click_cell(qtbot, window, 0, _NAME_COL)
-    editor = window.table.focusWidget()
+    editor = window.services_panel.table.focusWidget()
     editor.setText("Printing")
     qtbot.keyClick(editor, Qt.Key.Key_Escape)
     qtbot.wait(50)
 
-    assert window._services[0].display_name == "Print Spooler"
-    assert window.table.item(0, _NAME_COL).text() == "Print Spooler"
+    assert window.services_panel._services[0].display_name == "Print Spooler"
+    assert window.services_panel.table.item(0, _NAME_COL).text() == "Print Spooler"
 
 
 # --- schematic buttons, PID width, remembered geometry ----------------------
@@ -1506,7 +1504,7 @@ def render_table(window):
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QImage
 
-    viewport = window.table.viewport()
+    viewport = window.services_panel.table.viewport()
     image = QImage(viewport.size(), QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.white)
     viewport.render(image)
@@ -1514,7 +1512,7 @@ def render_table(window):
 
 
 def cell_colors(window, image, row, col):
-    rect = window.table.visualRect(window.table.model().index(row, col))
+    rect = window.services_panel.table.visualRect(window.services_panel.table.model().index(row, col))
     y = rect.center().y()
     return [image.pixelColor(x, y).name() for x in range(rect.left(), rect.right() + 1)]
 
@@ -1530,7 +1528,7 @@ def row_buttons(window, row):
 
     buttons = []
     for col in (_PID_COL, 3, _REMOVE_COL):
-        widget = window.table.cellWidget(row, col)
+        widget = window.services_panel.table.cellWidget(row, col)
         buttons.extend(widget.findChildren(QPushButton))
     return buttons
 
@@ -1801,7 +1799,7 @@ def test_main_header_does_not_bold_its_sections(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    assert window.table.horizontalHeader().highlightSections() is False
+    assert window.services_panel.table.horizontalHeader().highlightSections() is False
 
 
 def test_hovering_a_row_does_not_change_its_background(qtbot):
@@ -1812,7 +1810,7 @@ def test_hovering_a_row_does_not_change_its_background(qtbot):
     from PySide6.QtWidgets import QApplication
 
     window = MainWindow_(qtbot)
-    table = window.table
+    table = window.services_panel.table
     rect = table.visualRect(table.model().index(0, _NAME_COL))
 
     before = background_color(cell_colors(window, render_table(window), 0, _NAME_COL))
@@ -1850,7 +1848,7 @@ def test_refresh_age_starts_as_never(qtbot):
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    assert window.refresh_age_label.text() == "not refreshed yet"
+    assert window.services_panel.refresh_age_label.text() == "not refreshed yet"
 
 
 def test_refresh_age_resets_when_a_poll_lands(qtbot):
@@ -1866,12 +1864,12 @@ def test_refresh_age_resets_when_a_poll_lands(qtbot):
 
     # The constructor already polls, so age the label first -- otherwise it may
     # read "0s ago" before the click and the assertion proves nothing.
-    window._last_refresh = time.monotonic() - 5
-    window._update_refresh_age()
-    assert window.refresh_age_label.text() == "refreshed 5s ago"
+    window.services_panel._last_refresh = time.monotonic() - 5
+    window.services_panel._update_refresh_age()
+    assert window.services_panel.refresh_age_label.text() == "refreshed 5s ago"
 
-    window.refresh_button.click()
-    qtbot.waitUntil(lambda: window.refresh_age_label.text() == "refreshed 0s ago", timeout=2000)
+    window.services_panel.refresh_button.click()
+    qtbot.waitUntil(lambda: window.services_panel.refresh_age_label.text() == "refreshed 0s ago", timeout=2000)
 
 
 def test_refresh_age_counts_up_from_the_last_poll(qtbot):
@@ -1880,10 +1878,10 @@ def test_refresh_age_counts_up_from_the_last_poll(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    window._last_refresh = time.monotonic() - 5
-    window._update_refresh_age()
+    window.services_panel._last_refresh = time.monotonic() - 5
+    window.services_panel._update_refresh_age()
 
-    assert window.refresh_age_label.text() == "refreshed 5s ago"
+    assert window.services_panel.refresh_age_label.text() == "refreshed 5s ago"
 
 
 # --- the countdown and the interruptible kill button ------------------------
@@ -1917,10 +1915,10 @@ class WaitingController(StubController):
 
 
 def start_stop_and_wait_for_countdown(qtbot, window, prefix):
-    stop_button = window.table.cellWidget(0, 3).findChild(object, "stop_button")
+    stop_button = window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button")
     stop_button.click()
     qtbot.waitUntil(
-        lambda: window.table.item(0, _STATUS_COL).text().startswith(prefix), timeout=5000
+        lambda: window.services_panel.table.item(0, _STATUS_COL).text().startswith(prefix), timeout=5000
     )
 
 
@@ -1934,7 +1932,7 @@ def test_graceful_wait_counts_down_in_the_status_cell(qtbot):
     start_stop_and_wait_for_countdown(qtbot, window, "Stopping…")
 
     # Rounded from the remaining time, so a slow machine can legitimately show 29s.
-    assert re.fullmatch(r"Stopping… (30|29)s", window.table.item(0, _STATUS_COL).text())
+    assert re.fullmatch(r"Stopping… (30|29)s", window.services_panel.table.item(0, _STATUS_COL).text())
     controller.finish.set()
 
 
@@ -1977,7 +1975,7 @@ def test_the_kill_button_is_dead_during_the_wait_after_a_kill(qtbot):
 
     start_stop_and_wait_for_countdown(qtbot, window, "Killed, waiting…")
 
-    assert window.table.item(0, _STATUS_COL).text() == "Killed, waiting… 10s"
+    assert window.services_panel.table.item(0, _STATUS_COL).text() == "Killed, waiting… 10s"
     assert kill_button(window, 0).isEnabled() is False
     controller.finish.set()
 
@@ -1997,10 +1995,10 @@ def test_a_poll_landing_mid_countdown_does_not_clobber_it(qtbot):
     qtbot.addWidget(window)
     start_stop_and_wait_for_countdown(qtbot, window, "Killed, waiting…")
 
-    window.refresh_button.click()
+    window.services_panel.refresh_button.click()
     qtbot.waitUntil(lambda: pid_text(window, 0) == "4210", timeout=2000)
 
-    assert window.table.item(0, _STATUS_COL).text().startswith("Killed, waiting…")
+    assert window.services_panel.table.item(0, _STATUS_COL).text().startswith("Killed, waiting…")
     controller.finish.set()
 
 
@@ -2018,10 +2016,10 @@ def test_a_poll_landing_during_a_graceful_wait_does_not_clobber_it(qtbot):
     qtbot.addWidget(window)
     start_stop_and_wait_for_countdown(qtbot, window, "Stopping…")
 
-    window.refresh_button.click()
+    window.services_panel.refresh_button.click()
     qtbot.waitUntil(lambda: pid_text(window, 0) == "4210", timeout=2000)
 
-    assert window.table.item(0, _STATUS_COL).text().startswith("Stopping…")
+    assert window.services_panel.table.item(0, _STATUS_COL).text().startswith("Stopping…")
     controller.finish.set()
 
 
@@ -2040,7 +2038,7 @@ def test_the_status_cell_returns_to_the_polled_status_after_the_wait(qtbot):
     controller.finish.set()
 
     qtbot.waitUntil(
-        lambda: window.table.item(0, _STATUS_COL).text() == "Stopped", timeout=5000
+        lambda: window.services_panel.table.item(0, _STATUS_COL).text() == "Stopped", timeout=5000
     )
     assert kill_button(window, 0).isEnabled() is False
 
@@ -2063,14 +2061,14 @@ def test_a_wait_that_never_ends_is_still_cleaned_up_when_the_action_finishes(qtb
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    stop_button = window.table.cellWidget(0, 3).findChild(object, "stop_button")
+    stop_button = window.services_panel.table.cellWidget(0, 3).findChild(object, "stop_button")
     stop_button.click()
-    qtbot.waitUntil(lambda: not window._busy_services, timeout=5000)
+    qtbot.waitUntil(lambda: not window.services_panel._busy_services, timeout=5000)
 
     # A stranded deadline would pin the row's status cell for the rest of the
     # session, since _on_tick keeps re-rendering every service it names.
-    assert window._action_deadlines == {}
-    assert window._action_waits == {}
+    assert window.services_panel._action_deadlines == {}
+    assert window.services_panel._action_waits == {}
 
 
 class RestartingController(StubController):
@@ -2109,14 +2107,14 @@ def test_a_restart_shows_the_start_rather_than_the_stop_it_just_finished(qtbot):
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    restart_button = window.table.cellWidget(0, 3).findChild(object, "restart_button")
+    restart_button = window.services_panel.table.cellWidget(0, 3).findChild(object, "restart_button")
     restart_button.click()
     qtbot.waitUntil(
-        lambda: window.table.item(0, _STATUS_COL).text().startswith("Starting…"), timeout=5000
+        lambda: window.services_panel.table.item(0, _STATUS_COL).text().startswith("Starting…"), timeout=5000
     )
 
     # Rounded from the remaining time, so a slow machine can legitimately show 29s.
-    assert re.fullmatch(r"Starting… (30|29)s", window.table.item(0, _STATUS_COL).text())
+    assert re.fullmatch(r"Starting… (30|29)s", window.services_panel.table.item(0, _STATUS_COL).text())
     # The kill button belongs to the graceful stop alone; there is nothing to cut
     # short about a start.
     assert kill_button(window, 0).isEnabled() is False
@@ -2154,14 +2152,14 @@ def test_a_bulk_restart_puts_each_service_on_its_row_as_it_finishes(qtbot, monke
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
 
-    window.restart_all_button.click()
+    window.services_panel.restart_all_button.click()
 
     qtbot.waitUntil(
-        lambda: window.table.item(0, _STATUS_COL).text() == "Running", timeout=5000
+        lambda: window.services_panel.table.item(0, _STATUS_COL).text() == "Running", timeout=5000
     )
     # The batch is still running, so the service it has not reached yet stands at
     # its last real reading.
-    assert window.table.item(1, _STATUS_COL).text() == "Stopped"
+    assert window.services_panel.table.item(1, _STATUS_COL).text() == "Stopped"
     controller.finish.set()
 
 
@@ -2170,7 +2168,8 @@ def test_every_row_button_is_square(qtbot):
     button wider than it is tall paints that tint as a wide bar around a square
     glyph, which reads as a stray highlight rather than as the glyph lighting up."""
     from PySide6.QtWidgets import QPushButton
-    from ui.main_window import MainWindow, _ACTIONS_COL, _PID_COL, _REMOVE_COL
+    from ui.main_window import MainWindow
+    from ui.services_panel import _ACTIONS_COL, _PID_COL, _REMOVE_COL
 
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
@@ -2179,7 +2178,7 @@ def test_every_row_button_is_square(qtbot):
 
     buttons = []
     for column in (_PID_COL, _ACTIONS_COL, _REMOVE_COL):
-        cell = window.table.cellWidget(0, column)
+        cell = window.services_panel.table.cellWidget(0, column)
         buttons.extend(cell.findChildren(QPushButton))
 
     assert [b.objectName() for b in buttons] == [
@@ -2192,7 +2191,7 @@ def test_every_row_button_is_square(qtbot):
     for button in buttons:
         assert button.size().width() == button.size().height(), button.objectName()
         # A tint taller than the row would bleed into its neighbours.
-        assert button.size().height() <= window.table.rowHeight(0)
+        assert button.size().height() <= window.services_panel.table.rowHeight(0)
 
 
 def test_row_buttons_are_inset_from_the_cell_edges_by_the_gap_between_them(qtbot):
@@ -2200,7 +2199,8 @@ def test_row_buttons_are_inset_from_the_cell_edges_by_the_gap_between_them(qtbot
     the neighbouring cell, which makes the tint look like it belongs to the wrong
     column. The inset matches the gap between two buttons so the spacing reads evenly."""
     from PySide6.QtWidgets import QPushButton
-    from ui.main_window import MainWindow, _ACTIONS_COL, _PID_COL, _REMOVE_COL
+    from ui.main_window import MainWindow
+    from ui.services_panel import _ACTIONS_COL, _PID_COL, _REMOVE_COL
     from ui.tables import ROW_BUTTON_GAP
 
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
@@ -2209,7 +2209,7 @@ def test_row_buttons_are_inset_from_the_cell_edges_by_the_gap_between_them(qtbot
     qtbot.waitExposed(window)
 
     for column in (_PID_COL, _ACTIONS_COL, _REMOVE_COL):
-        cell = window.table.cellWidget(0, column)
+        cell = window.services_panel.table.cellWidget(0, column)
         rects = [b.geometry() for b in cell.findChildren(QPushButton)]
         assert rects, column
         # The PID cell leads with its number, so only its trailing edge is a button.
@@ -2217,7 +2217,7 @@ def test_row_buttons_are_inset_from_the_cell_edges_by_the_gap_between_them(qtbot
             assert rects[0].left() == ROW_BUTTON_GAP, column
         assert cell.width() - rects[-1].right() - 1 == ROW_BUTTON_GAP, column
 
-    actions = window.table.cellWidget(0, _ACTIONS_COL).findChildren(QPushButton)
+    actions = window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChildren(QPushButton)
     gaps = [b.geometry().left() - a.geometry().right() - 1 for a, b in zip(actions, actions[1:])]
     assert gaps == [ROW_BUTTON_GAP] * 2
 
@@ -2276,12 +2276,12 @@ def stopped_everywhere():
 
 def wait_for_status(qtbot, window, row, text, timeout=2000):
     qtbot.waitUntil(
-        lambda: window.table.item(row, _STATUS_COL).text() == text, timeout=timeout
+        lambda: window.services_panel.table.item(row, _STATUS_COL).text() == text, timeout=timeout
     )
 
 
 def row_action_button(window, row, name):
-    return window.table.cellWidget(row, 3).findChild(object, name)
+    return window.services_panel.table.cellWidget(row, 3).findChild(object, name)
 
 
 def test_a_successful_stop_shows_stopped_before_any_poll_confirms_it(qtbot):
@@ -2385,7 +2385,7 @@ def test_a_failed_stop_does_not_claim_the_service_stopped(qtbot):
     row_action_button(window, 0, "stop_button").click()
     qtbot.waitUntil(lambda: controller.stop_calls == ["Spooler"], timeout=2000)
 
-    assert window.table.item(0, _STATUS_COL).text() == "Running"
+    assert window.services_panel.table.item(0, _STATUS_COL).text() == "Running"
     controller.gate.set()
 
 
@@ -2404,10 +2404,10 @@ def test_a_bulk_stop_shows_every_row_stopped_before_any_poll_confirms_it(qtbot, 
     monkeypatch.setattr(
         QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
     )
-    window.stop_all_button.click()
+    window.services_panel.stop_all_button.click()
 
     qtbot.waitUntil(
-        lambda: [window.table.item(row, _STATUS_COL).text() for row in (0, 1)]
+        lambda: [window.services_panel.table.item(row, _STATUS_COL).text() for row in (0, 1)]
         == ["Stopped", "Stopped"],
         timeout=2000,
     )
@@ -2429,7 +2429,7 @@ def test_a_poll_that_started_before_an_action_is_discarded_when_it_lands(qtbot):
     # Put a poll in flight and hold it there, so it is still unanswered when the
     # stop finishes. It snapshotted Running.
     controller.gate.clear()
-    window.refresh_button.click()
+    window.services_panel.refresh_button.click()
     qtbot.waitUntil(lambda: controller.poll_count == 2, timeout=2000)
 
     row_action_button(window, 0, "stop_button").click()
@@ -2456,10 +2456,10 @@ def test_a_poll_requested_while_one_is_in_flight_still_runs(qtbot):
     qtbot.waitUntil(lambda: controller.poll_count == 1, timeout=2000)
 
     controller.gate.clear()
-    window.refresh_button.click()
+    window.services_panel.refresh_button.click()
     qtbot.waitUntil(lambda: controller.poll_count == 2, timeout=2000)
     # Asked for while the second one is still held.
-    window.refresh_button.click()
+    window.services_panel.refresh_button.click()
     controller.gate.set()
 
     qtbot.waitUntil(lambda: controller.poll_count == 3, timeout=2000)
@@ -2481,12 +2481,12 @@ def test_a_poll_started_after_an_action_is_not_discarded(qtbot):
         "Spooler": ServiceInfo("Spooler", ServiceStatus.RUNNING, 9999),
         "MyCustomSvc": ServiceInfo("MyCustomSvc", ServiceStatus.RUNNING, 5120),
     }
-    window.refresh_button.click()
+    window.services_panel.refresh_button.click()
 
     # Started after the action, so it is the newest word on the subject and
     # replaces the optimistic "Stopped" even though it disagrees with it.
     qtbot.waitUntil(lambda: pid_text(window, 0) == "9999", timeout=2000)
-    assert window.table.item(0, _STATUS_COL).text() == "Running"
+    assert window.services_panel.table.item(0, _STATUS_COL).text() == "Running"
 
 
 _PROCESS_STATUS_COL = 2
@@ -2657,7 +2657,7 @@ def test_service_bulk_run_leaves_process_controls_enabled(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
-    window._set_bulk_buttons_enabled(False)
+    window.services_panel._set_bulk_buttons_enabled(False)
 
     assert window.process_panel.add_process_button.isEnabled() is True
 
@@ -2671,7 +2671,7 @@ def test_the_services_section_is_captioned_above_its_table(qtbot, tmp_path):
     heading = services_pane.findChild(QLabel, "section_heading")
     assert heading.text() == "Services"
     layout = services_pane.layout()
-    assert layout.indexOf(heading) < layout.indexOf(window.table)
+    assert layout.indexOf(heading) < layout.indexOf(window.services_panel.table)
 
 
 def test_the_handle_between_the_tables_is_wide_enough_to_carry_a_rule(qtbot, tmp_path):
