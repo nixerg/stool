@@ -98,6 +98,21 @@ def test_poll_worker_without_a_process_controller_reports_none():
     assert captured[0].processes is None
 
 
+def test_poll_worker_polls_a_snapshot_of_the_service_list():
+    """The window hands over its live service list. A removal landing on the UI
+    thread while this poll is in flight must not reshape what the poll is
+    iterating, so the worker takes its own copy."""
+    svc = ServiceConfig(name="Spooler", display_name="Print Spooler")
+    services = [svc]
+    controller = StubController({})
+    worker = PollWorker(controller, services)
+    services.clear()
+
+    worker.run()
+
+    assert controller.poll_all_calls == [[svc]]
+
+
 def test_action_worker_emits_action_finished_with_callable_result():
     expected = ActionResult("Spooler", "stop", True, "stopped")
     worker = ActionWorker(lambda: expected)

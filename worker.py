@@ -37,7 +37,10 @@ class PollWorker(QThread):
     ):
         super().__init__(parent)
         self._controller = controller
-        self._services = services
+        # Both lists are snapshotted. The window hands over its own live lists,
+        # and a removal landing on the UI thread while this poll is in flight
+        # would otherwise reshape what run() iterates mid-iteration.
+        self._services = list(services)
         self._process_controller = process_controller
         self._processes = list(processes)
 
