@@ -141,8 +141,8 @@ def test_load_failure_is_shown_in_the_status_label(qtbot):
 
     # Simulating a failure the stub controller cannot itself produce mid-test
     # (it always succeeds once constructed with error=None), so this is the one
-    # place _on_processes_loaded is still driven directly.
-    dialog._on_processes_loaded(RuntimeError("psutil exploded"))
+    # place _on_scan_loaded is still driven directly.
+    dialog._on_scan_loaded(RuntimeError("psutil exploded"))
 
     assert "psutil exploded" in dialog.status_label.text()
 
