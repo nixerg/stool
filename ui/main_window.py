@@ -105,6 +105,9 @@ class MainWindow(QMainWindow):
 
         self._restore_splitter_sizes(app_config.main_window.splitter_sizes)
         self._restore_tables_splitter_sizes(app_config.main_window.tables_splitter_sizes)
+        # After the panels are built (their headers carry the resize modes the
+        # restore filters on), before showing.
+        self._restore_column_widths(app_config.main_window.column_widths)
         # Applied after the sizes: width/height are the geometry a restored
         # window comes back at, and maximizing keeps them for un-maximizing.
         if app_config.main_window.maximized:
@@ -229,6 +232,13 @@ class MainWindow(QMainWindow):
         top = total * _DEFAULT_TABLES_SPLIT_RATIO[0] // sum(_DEFAULT_TABLES_SPLIT_RATIO)
         self.tables_splitter.setSizes([top, total - top])
 
+    def _restore_column_widths(self, widths: dict[str, int] | None) -> None:
+        # Each panel picks out the entries keyed for its own table; anything
+        # left over names no column this build has and is dropped there.
+        if widths is not None:
+            self.services_panel.restore_column_widths(widths)
+            self.process_panel.restore_column_widths(widths)
+
     # -- polling --
 
     def _append_log(self, line: str) -> None:
@@ -323,6 +333,13 @@ class MainWindow(QMainWindow):
         if len(tables_sizes) == 2 and all(size > 0 for size in tables_sizes):
             if tables_sizes != saved.tables_splitter_sizes:
                 fields["tables_splitter_sizes"] = tables_sizes
+
+        widths = {
+            **self.services_panel.saved_column_widths(),
+            **self.process_panel.saved_column_widths(),
+        }
+        if widths != saved.column_widths:
+            fields["column_widths"] = widths
 
         # A maximized window would otherwise save the size of the screen, and
         # reopen filling it without being maximized.

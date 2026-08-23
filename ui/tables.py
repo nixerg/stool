@@ -1,6 +1,7 @@
 """Table behaviour the four tables in this app want the same way, plus the
 chrome that frames them."""
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import (
     QPushButton,
@@ -105,6 +106,41 @@ def make_columns_resizable(table, elastic_column: int, widths: dict) -> None:
     for column, width in widths.items():
         header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
         header.resizeSection(column, width)
+
+
+def interactive_column_widths(table_name: str, table) -> dict[str, int]:
+    """The widths worth remembering, keyed "<table_name>.<heading text>".
+
+    Only Interactive sections are collected. The stretched name column refills
+    with whatever the others leave, and the button columns size themselves to
+    their contents -- persisting either would save a number that describes this
+    window's width rather than anything the user chose. Keyed by heading text
+    rather than index, so inserting or reordering a column later cannot quietly
+    hand one column's saved width to another.
+    """
+    header = table.horizontalHeader()
+    widths = {}
+    for column in range(table.columnCount()):
+        if header.sectionResizeMode(column) != QHeaderView.ResizeMode.Interactive:
+            continue
+        key = f"{table_name}.{header.model().headerData(column, Qt.Orientation.Horizontal)}"
+        widths[key] = header.sectionSize(column)
+    return widths
+
+
+def restore_column_widths(table_name: str, table, saved: dict[str, int]) -> None:
+    """Put saved widths back on the draggable columns.
+
+    Entries naming no column this table has -- a heading renamed or dropped
+    since the config was written -- are skipped, leaving those columns at their
+    defaults rather than misapplying someone else's width."""
+    header = table.horizontalHeader()
+    for column in range(table.columnCount()):
+        if header.sectionResizeMode(column) != QHeaderView.ResizeMode.Interactive:
+            continue
+        key = f"{table_name}.{header.model().headerData(column, Qt.Orientation.Horizontal)}"
+        if key in saved:
+            table.setColumnWidth(column, saved[key])
 
 
 def elide_instead_of_wrapping(table) -> None:

@@ -15,7 +15,8 @@ from service_manager import ServiceInfo, ServiceStatus
 from controller import ActionResult
 from logger import QtLogEmitter
 from process_manager import ProcessInfo, normalized_path
-from ui.services_panel import _ACTIONS_COL
+from ui.process_panel import _STATUS_COL as _PROCESS_STATUS_COL
+from ui.services_panel import _ACTIONS_COL, _STATUS_COL as _SERVICE_STATUS_COL
 from worker import PollResult
 
 
@@ -937,6 +938,95 @@ def test_degenerate_splitter_sizes_are_not_saved(qtbot, tmp_path, monkeypatch):
     assert "splitter_sizes" not in saved.get("main_window", {})
 
 
+def test_resized_columns_keep_their_width_across_a_close_and_reopen(qtbot, tmp_path):
+    """The column widths are the one part of the table layout nothing else
+    remembers: without this, every launch re-decides them from code."""
+    import json
+    from config import load_config
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+    window.services_panel.table.setColumnWidth(_SERVICE_STATUS_COL, 233)
+    window.process_panel.table.setColumnWidth(_PROCESS_STATUS_COL, 171)
+
+    window.close()
+
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert saved["main_window"]["column_widths"]["services.Status"] == 233
+    assert saved["main_window"]["column_widths"]["processes.Status"] == 171
+
+    restored = MainWindow(load_config(config_path), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(restored)
+    assert (
+        restored.services_panel.table.horizontalHeader().sectionSize(_SERVICE_STATUS_COL) == 233
+    )
+    assert (
+        restored.process_panel.table.horizontalHeader().sectionSize(_PROCESS_STATUS_COL) == 171
+    )
+
+
+def test_only_draggable_columns_have_their_widths_saved(qtbot, tmp_path):
+    """The stretch name column refills with whatever the others leave and the
+    button columns size themselves to their contents -- saving either would
+    write a number that means nothing to the next session."""
+    import json
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+
+    window.close()
+
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert set(saved["main_window"]["column_widths"]) == {
+        "services.PID", "services.Status", "services.Startup",
+        "processes.PID", "processes.Status",
+    }
+
+
+def test_saved_widths_for_unknown_columns_are_ignored(qtbot):
+    """Entries naming no living column -- a heading renamed since, a hand edit --
+    must not shift the columns this build does have, and a column with no saved
+    entry keeps the start width chosen in code."""
+    from ui.main_window import MainWindow
+
+    app_config = make_app_config()
+    app_config.main_window.column_widths = {
+        "processes.Status": 137,
+        "services.NoSuchColumn": 400,
+        "unkeyed": 60,
+    }
+    window = MainWindow(app_config, StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    # The one entry that names a real column is applied.
+    assert (
+        window.process_panel.table.horizontalHeader().sectionSize(_PROCESS_STATUS_COL) == 137
+    )
+    # The services table has no entry for its Status column: the default stands.
+    assert window.services_panel.table.horizontalHeader().sectionSize(_SERVICE_STATUS_COL) == 110
+
+
+def test_unchanged_column_widths_do_not_mark_the_layout_changed(qtbot):
+    """Closing without touching anything must not rewrite the config -- the same
+    courtesy the splitters and the window size get."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    # Seed exactly what the tables now report, the way a prior session's close
+    # would have left the config.
+    window._app_config.main_window.column_widths = {
+        **window.services_panel.saved_column_widths(),
+        **window.process_panel.saved_column_widths(),
+    }
+
+    assert "column_widths" not in window._changed_layout_fields()
+
+
 def test_close_survives_an_unwritable_config(qtbot, tmp_path, monkeypatch):
     """Failing to save the layout must not block the window from closing."""
     from ui.main_window import MainWindow
@@ -1082,6 +1172,12 @@ def test_unchanged_splitter_position_does_not_rewrite_the_config(qtbot, tmp_path
     qtbot.addWidget(window)
     monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
     monkeypatch.setattr(window.tables_splitter, "sizes", lambda: [300, 150])
+    # Seeded with what the tables report, as a prior session's close would have
+    # left them -- otherwise this close records the widths and rewrites.
+    app_config.main_window.column_widths = {
+        **window.services_panel.saved_column_widths(),
+        **window.process_panel.saved_column_widths(),
+    }
     before = open(config_path, encoding="utf-8").read()
 
     window.close()
@@ -1653,6 +1749,12 @@ def test_unchanged_window_size_does_not_rewrite_the_config(qtbot, tmp_path, monk
     qtbot.addWidget(window)
     monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
     monkeypatch.setattr(window.tables_splitter, "sizes", lambda: [300, 150])
+    # Seeded with what the tables report, as a prior session's close would have
+    # left them -- otherwise this close records the widths and rewrites.
+    app_config.main_window.column_widths = {
+        **window.services_panel.saved_column_widths(),
+        **window.process_panel.saved_column_widths(),
+    }
     before = open(config_path, encoding="utf-8").read()
 
     window.close()
@@ -2490,10 +2592,8 @@ def test_a_poll_started_after_an_action_is_not_discarded(qtbot):
     assert window.services_panel.table.item(0, _STATUS_COL).text() == "Running"
 
 
-_PROCESS_STATUS_COL = 2
-
-
 # --- the process panel -------------------------------------------------------
+# Its column indices come from ui.process_panel at the top of this file.
 
 
 _PROC_PATH = "C:\\Sim\\bin\\worker.exe"

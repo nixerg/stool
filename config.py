@@ -47,6 +47,11 @@ class MainWindowConfig:
     # still saved alongside -- they are the size a restored (un-maximized)
     # window comes back at.
     maximized: bool = False
+    # Widths of both tables' draggable columns, keyed "<table>.<heading>" --
+    # "services.Status" -- rather than by index, so reordering a column cannot
+    # quietly hand one column's width to another. None means "nothing saved
+    # yet"; entries naming no living column are ignored when restored.
+    column_widths: dict[str, int] | None = None
 
 
 @dataclass
@@ -161,6 +166,32 @@ def _splitter_sizes(section: dict, key: str = "splitter_sizes") -> list[int] | N
     return list(value)
 
 
+def _column_widths(section: dict) -> dict[str, int] | None:
+    """Parse the persisted column widths. Written by the app itself, but validated
+    like everything else: a hand-edited or truncated value would otherwise reach
+    QHeaderView.setColumnWidth() as garbage. Keys naming no column this build
+    knows are not an error -- they are simply never looked up on restore."""
+    field_description = "main_window.column_widths"
+    if "column_widths" not in section:
+        return None
+    value = section["column_widths"]
+    if not isinstance(value, dict):
+        raise ConfigError(f"Config field {field_description} must be an object, got: {value!r}")
+    widths = {}
+    for key, width in value.items():
+        # bool is a subclass of int, but `true` is not a meaningful pixel count.
+        if isinstance(width, bool) or not isinstance(width, int):
+            raise ConfigError(
+                f"Config field {field_description} must contain integer widths, got: {width!r}"
+            )
+        if width <= 0:
+            raise ConfigError(
+                f"Config field {field_description} must contain positive widths, got: {width!r}"
+            )
+        widths[key] = width
+    return widths
+
+
 def _section(raw: dict, name: str) -> dict:
     """Pull out one settings section. An absent section is an empty one -- every
     key it could hold has a default."""
@@ -185,6 +216,7 @@ def _main_window_config(raw: dict) -> MainWindowConfig:
         splitter_sizes=_splitter_sizes(section),
         tables_splitter_sizes=_splitter_sizes(section, "tables_splitter_sizes"),
         maximized=_maximized(section),
+        column_widths=_column_widths(section),
     )
 
 

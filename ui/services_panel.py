@@ -37,8 +37,10 @@ from ui.tables import (
     CONTROL_TABLE_STYLE,
     ROW_BUTTON_GAP,
     elide_instead_of_wrapping,
+    interactive_column_widths,
     make_columns_resizable,
     pid_column_width,
+    restore_column_widths,
     row_icon_button,
     section_heading,
     set_item_text_silently,
@@ -66,6 +68,10 @@ _STATUS_COLORS = {
 }
 
 _NAME_COL, _PID_COL, _STATUS_COL, _STARTUP_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1, 2, 3, 4, 5
+
+# This panel's name in the saved column widths, which key a width by table and
+# heading -- "services.Status" -- so both tables can share one config dict.
+TABLE_NAME = "services"
 
 # Start width for Status. Wide enough for "Killed, waiting", and draggable after
 # that.
@@ -251,6 +257,14 @@ class ServicesPanel(QWidget):
         for worker in list(self._workers):
             if worker.isRunning():
                 worker.wait(timeout_ms)
+
+    def saved_column_widths(self) -> dict[str, int]:
+        """This table's draggable column widths, for the window to persist."""
+        return interactive_column_widths(TABLE_NAME, self.table)
+
+    def restore_column_widths(self, saved: dict[str, int]) -> None:
+        """Put widths saved by a previous session back on the draggable columns."""
+        restore_column_widths(TABLE_NAME, self.table, saved)
 
     def _update_refresh_age(self) -> None:
         if self._last_refresh is None:

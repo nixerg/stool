@@ -793,6 +793,58 @@ def test_load_config_rejects_a_non_boolean_maximized(tmp_path):
         load_config(path)
 
 
+def test_load_config_defaults_column_widths_to_none_when_absent(tmp_path):
+    """Configs written before column widths were kept must keep loading."""
+    path = write_config(tmp_path, _minimal(main_window={"width": 1400}))
+
+    assert load_config(path).main_window.column_widths is None
+
+
+def test_load_config_reads_the_saved_column_widths(tmp_path):
+    path = write_config(tmp_path, _minimal(main_window={
+        "column_widths": {
+            "services.PID": 90,
+            "services.Status": 140,
+            "processes.Status": 120,
+        },
+    }))
+
+    assert load_config(path).main_window.column_widths == {
+        "services.PID": 90,
+        "services.Status": 140,
+        "processes.Status": 120,
+    }
+
+
+@pytest.mark.parametrize("bad_value", ["nope", ["services.PID", 90], 90, True, None])
+def test_load_config_rejects_column_widths_that_are_not_an_object(tmp_path, bad_value):
+    path = write_config(tmp_path, _minimal(main_window={"column_widths": bad_value}))
+
+    with pytest.raises(ConfigError, match=r"main_window\.column_widths"):
+        load_config(path)
+
+
+@pytest.mark.parametrize("bad_value", ["90", 90.5, True, None, 0, -10])
+def test_load_config_rejects_bad_column_width_values(tmp_path, bad_value):
+    path = write_config(
+        tmp_path, _minimal(main_window={"column_widths": {"services.PID": bad_value}})
+    )
+
+    with pytest.raises(ConfigError, match=r"main_window\.column_widths"):
+        load_config(path)
+
+
+def test_create_default_config_omits_the_column_widths(tmp_path):
+    """Like the splitter position, they are the app's own state rather than a
+    setting: the window writes them the first time it closes."""
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert "column_widths" not in raw["main_window"]
+
+
 def test_create_default_config_spells_out_the_settings_it_defaults(tmp_path):
     """A generated config is also how the settings are discovered, so the knobs
     are written out at their defaults rather than left implicit."""

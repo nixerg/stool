@@ -34,8 +34,10 @@ from ui.add_process_dialog import AddProcessDialog
 from ui.tables import (
     ROW_BUTTON_GAP,
     elide_instead_of_wrapping,
+    interactive_column_widths,
     make_columns_resizable,
     pid_column_width,
+    restore_column_widths,
     row_icon_button,
     section_heading,
     set_item_text_silently,
@@ -43,6 +45,10 @@ from ui.tables import (
 from worker import ActionWorker
 
 _NAME_COL, _PID_COL, _STATUS_COL, _REMOVE_COL = 0, 1, 2, 3
+
+# This panel's name in the saved column widths, which key a width by table and
+# heading -- "processes.Status" -- so both tables can share one config dict.
+TABLE_NAME = "processes"
 
 # Start width for Status. Only ever holds "Running" or "Not exist".
 _STATUS_COLUMN_WIDTH = 90
@@ -140,6 +146,14 @@ class ProcessPanel(QWidget):
     def apply_poll(self, groups: dict[str, list[ProcessInfo]]) -> None:
         self._groups = dict(groups)
         self._render()
+
+    def saved_column_widths(self) -> dict[str, int]:
+        """This table's draggable column widths, for the window to persist."""
+        return interactive_column_widths(TABLE_NAME, self.table)
+
+    def restore_column_widths(self, saved: dict[str, int]) -> None:
+        """Put widths saved by a previous session back on the draggable columns."""
+        restore_column_widths(TABLE_NAME, self.table, saved)
 
     # -- rendering --
 
