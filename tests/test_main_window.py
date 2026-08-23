@@ -86,6 +86,17 @@ def make_app_config(services=_DEFAULT_SERVICES):
     )
 
 
+def poll_statuses(services_panel, statuses):
+    """Land one poll's readings straight onto the panel, skipping the worker.
+
+    The bulk-button rules below care about the state machine between polls, not
+    about threads, so the tests feed apply_poll the way the window would."""
+    services_panel.apply_poll({
+        name: ServiceInfo(name, status, 1 if status is ServiceStatus.RUNNING else None)
+        for name, status in statuses.items()
+    })
+
+
 def test_table_populated_from_config(qtbot):
     from ui.main_window import MainWindow
 
@@ -315,7 +326,112 @@ def test_bulk_buttons_stay_disabled_while_another_row_action_is_in_flight(qtbot)
     assert window.services_panel.stop_all_button.isEnabled() is False
 
     release.set()
-    qtbot.waitUntil(lambda: window.services_panel.stop_all_button.isEnabled(), timeout=5000)
+    # Both rows were driven to Stopped, so Stop All now rightly stays dark --
+    # its mirror is what comes back once the last row action lands.
+    qtbot.waitUntil(lambda: window.services_panel.start_all_button.isEnabled(), timeout=5000)
+
+
+def test_start_all_greys_out_when_every_service_is_running(qtbot):
+    """A Start All over services that already all run has nothing to do; the
+    button says so instead of promising an action that can only fail."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    poll_statuses(window.services_panel, {
+        "Spooler": ServiceStatus.RUNNING,
+        "MyCustomSvc": ServiceStatus.RUNNING,
+    })
+
+    assert window.services_panel.start_all_button.isEnabled() is False
+    assert window.services_panel.stop_all_button.isEnabled() is True
+    assert window.services_panel.restart_all_button.isEnabled() is True
+
+
+def test_stop_all_greys_out_when_every_service_is_stopped(qtbot):
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    poll_statuses(window.services_panel, {
+        "Spooler": ServiceStatus.STOPPED,
+        "MyCustomSvc": ServiceStatus.STOPPED,
+    })
+
+    assert window.services_panel.stop_all_button.isEnabled() is False
+    assert window.services_panel.start_all_button.isEnabled() is True
+    assert window.services_panel.restart_all_button.isEnabled() is True
+
+
+def test_mixed_statuses_keep_both_bulk_directions_available(qtbot):
+    """All-running and all-stopped are the only states with nothing to do; any
+    mix means at least one service could move in either direction."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    poll_statuses(window.services_panel, {
+        "Spooler": ServiceStatus.RUNNING,
+        "MyCustomSvc": ServiceStatus.STOPPED,
+    })
+
+    assert window.services_panel.start_all_button.isEnabled() is True
+    assert window.services_panel.stop_all_button.isEnabled() is True
+
+
+def test_before_any_poll_neither_direction_is_assumed(qtbot):
+    """Unknown states disable nothing: greying Start All before the first poll
+    would claim knowledge the app does not have yet."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window.services_panel.start_all_button.isEnabled() is True
+    assert window.services_panel.stop_all_button.isEnabled() is True
+
+
+def test_the_bulk_directions_flip_as_the_statuses_flip_between_polls(qtbot):
+    """Polls alone drive the rule -- no action has to run for a direction to
+    become useful or useless."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    panel = window.services_panel
+
+    poll_statuses(panel, {"Spooler": ServiceStatus.STOPPED, "MyCustomSvc": ServiceStatus.STOPPED})
+    assert panel.stop_all_button.isEnabled() is False
+    assert panel.start_all_button.isEnabled() is True
+
+    poll_statuses(panel, {"Spooler": ServiceStatus.RUNNING, "MyCustomSvc": ServiceStatus.RUNNING})
+    assert panel.stop_all_button.isEnabled() is True
+    assert panel.start_all_button.isEnabled() is False
+
+
+def test_stopping_the_last_running_service_from_its_row_greys_stop_all(qtbot):
+    """The optimistic outcome path counts too: a row action's result lands in
+    the same status store the polls use, so Stop All follows immediately
+    instead of waiting for the next tick to discover everyone stopped."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(
+        make_app_config(services=(("Solo", "Solo Service"),)), StubController(), QtLogEmitter()
+    )
+    qtbot.addWidget(window)
+    panel = window.services_panel
+
+    poll_statuses(panel, {"Solo": ServiceStatus.RUNNING})
+    assert panel.stop_all_button.isEnabled() is True
+
+    panel.table.cellWidget(0, _ACTIONS_COL).findChild(object, "stop_button").click()
+    qtbot.waitUntil(lambda: not panel._busy_services, timeout=5000)
+
+    assert panel.stop_all_button.isEnabled() is False
+    assert panel.start_all_button.isEnabled() is True
 
 
 def test_close_event_does_not_crash_with_workers_running(qtbot):
@@ -1107,7 +1223,9 @@ def test_bulk_action_brackets_its_log_lines(qtbot, monkeypatch, caplog):
 
     with caplog.at_level(logging.INFO, logger="service_control"):
         window.services_panel.stop_all_button.click()
-        qtbot.waitUntil(lambda: window.services_panel.stop_all_button.isEnabled(), timeout=5000)
+        # The run stops both services, so Stop All rightly stays dark; the
+        # mirror direction is what comes back when it finishes.
+        qtbot.waitUntil(lambda: window.services_panel.start_all_button.isEnabled(), timeout=5000)
 
     messages = [record.message for record in caplog.records]
     assert "--- Stop All: 2 services ---" in messages

@@ -233,6 +233,10 @@ class ServicesPanel(QWidget):
             if svc.name not in self._busy_services:
                 self._set_row_buttons_enabled(row, info.status != ServiceStatus.NOT_INSTALLED)
 
+        # The fresh readings may just have crossed the all-running / all-stopped
+        # line that Start All and Stop All wait for.
+        self._set_bulk_buttons_enabled(not self._busy_services)
+
     def mark_refreshed(self) -> None:
         """Record when a poll landed, for the age readout."""
         # Measures the age of the data on screen, so the automatic poll resets it
@@ -705,10 +709,11 @@ class ServicesPanel(QWidget):
     def request_bulk_action(self, action: str) -> None:
         """Run a bulk action for a caller that has no button of its own to grey out.
 
-        The bulk buttons carry two guards in their enabled state: mutual exclusion
-        with an in-flight row action, and nothing to act on when the list is empty.
-        A caller outside the panel -- the tray menu -- cannot see either, so it asks
-        the button that already knows."""
+        The bulk buttons carry three guards in their enabled state: mutual
+        exclusion with an in-flight row action, nothing to act on when the list
+        is empty, and nothing to change when every service already sits in the
+        action's target state. A caller outside the panel -- the tray menu --
+        cannot see any of them, so it asks the button that already knows."""
         button = {
             "stop": self.stop_all_button,
             "start": self.start_all_button,
@@ -718,6 +723,14 @@ class ServicesPanel(QWidget):
             return
         self._on_bulk_clicked(action)
 
+    def _all_services_in_status(self, status: ServiceStatus) -> bool:
+        """True when at least one service is tracked and every one of them last
+        reported `status`. A service that has not been polled yet reports
+        nothing, which keeps both directions available until the facts are in."""
+        return bool(self._services) and all(
+            self._last_status.get(svc.name) is status for svc in self._services
+        )
+
     def _set_bulk_buttons_enabled(self, enabled: bool) -> None:
         # Add Service is disabled alongside the bulk buttons: a bulk action holds a
         # reference to the service list, and growing it mid-run would change the set
@@ -725,8 +738,15 @@ class ServicesPanel(QWidget):
         # same reason, plus a removed row would leave its worker reporting into a
         # row that no longer exists.
         for button in (self.stop_all_button, self.start_all_button, self.restart_all_button):
-            # Nothing to act on when the list is empty.
-            button.setEnabled(enabled and bool(self._services))
+            # Start All has nothing to do when every service already runs; Stop
+            # All when every service is already stopped. Restart All always has
+            # work, and an empty list leaves nothing for any of them to act on.
+            useful = True
+            if button is self.stop_all_button:
+                useful = not self._all_services_in_status(ServiceStatus.STOPPED)
+            elif button is self.start_all_button:
+                useful = not self._all_services_in_status(ServiceStatus.RUNNING)
+            button.setEnabled(enabled and bool(self._services) and useful)
         self.add_service_button.setEnabled(enabled)
         for row in range(self.table.rowCount()):
             self._set_remove_button_enabled(row, enabled)

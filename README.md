@@ -189,6 +189,11 @@ command. All three act on services only: tracked processes are left alone, and
 the count in the confirmation and the summary line count services, not rows in
 the process table.
 
+Start All and Stop All also read the room: while every tracked service is
+Running, Start All is disabled — there is nothing left to start — and while
+every one is Stopped, Stop All is. Restart All always has work, and until the
+first poll reports anything, neither direction assumes a state.
+
 ## Starting and restarting a service
 
 **Start** shows `Starting…` with a countdown of `start_timeout_seconds` while it
