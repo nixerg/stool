@@ -482,6 +482,142 @@ def test_the_text_columns_are_draggable(qtbot):
     assert header.sectionResizeMode(_NAME_COL) == QHeaderView.ResizeMode.Stretch
 
 
+# --- keyboard traversal -------------------------------------------------------
+
+
+def tab_walk(window):
+    """Walk Tab the way a keyboard delivers it: every press goes to whatever
+    holds focus, and the walk stops when focus revisits a widget (the ring
+    closed). Returns the stops in order plus the widget the ring landed on."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    visited, seen = [], set()
+    while True:
+        focused = QApplication.focusWidget()
+        if focused is None or id(focused) in seen:
+            return visited, focused
+        seen.add(id(focused))
+        visited.append(focused)
+        QTest.keyClick(focused, Qt.Key_Tab)
+
+
+def test_tab_walks_every_control_in_screen_order_and_wraps(qtbot):
+    """Tab used to follow creation order -- the log pane is built between the
+    tables' widgets, so it landed mid-walk -- and died outright once inside the
+    tables: Qt will not traverse into or between an item view's cell widgets
+    from the focused widget's side. The window now reroutes Tab through its own
+    traversal over an explicit screen-order chain: down each service row, then
+    the buttons under the table, then Add Process, the log and Clear, and back
+    to the first service row."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    # Traversal needs a realized window: keys pressed before the first expose
+    # have nothing to move focus through.
+    qtbot.waitExposed(window)
+
+    services = window.services_panel
+    expected = [
+        *services.row_action_buttons(),
+        services.stop_all_button,
+        services.start_all_button,
+        services.restart_all_button,
+        services.refresh_button,
+        services.add_service_button,
+        window.process_panel.add_process_button,
+        window.log_view,
+        window.clear_log_button,
+    ]
+    # The kill buttons sit first in each row but stay disabled until their poll
+    # reports a PID; traversal skips disabled widgets, so the reachable walk is
+    # the expected list minus them.
+    reachable = [w for w in expected if w.isEnabled()]
+    reachable[0].setFocus()
+    QApplication.processEvents()
+
+    visited, landed = tab_walk(window)
+
+    assert visited == reachable
+    # The step that revisited the start is what closed the ring on it.
+    assert landed is reachable[0]
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    # Backtab out of the first stop lands on the last one: the ring runs both
+    # ways.
+    QTest.keyClick(reachable[0], Qt.Key_Backtab)
+    assert QApplication.focusWidget() is reachable[-1]
+
+
+def test_process_rows_walk_between_the_service_cluster_and_the_log(qtbot, tmp_path):
+    """With a tracked source present, its row buttons take their place in the
+    same screen order -- after everything under the services table, before Add
+    Process and the log -- rather than wherever creation order left them."""
+    window, _, _ = make_window_with_process(qtbot, tmp_path, [_worker_instance(4812)])
+    qtbot.waitUntil(
+        lambda: window.process_panel.table.item(0, _PROCESS_STATUS_COL).text() == "Running",
+        timeout=2000,
+    )
+    window.show()
+    # Same realized-window requirement as the walk spec above.
+    qtbot.waitExposed(window)
+
+    process = window.process_panel
+    expected = [
+        *window.services_panel.row_action_buttons(),
+        window.services_panel.stop_all_button,
+        window.services_panel.start_all_button,
+        window.services_panel.restart_all_button,
+        window.services_panel.refresh_button,
+        window.services_panel.add_service_button,
+        *process.row_action_buttons(),
+        process.add_process_button,
+        window.log_view,
+        window.clear_log_button,
+    ]
+    expected = [w for w in expected if w.isEnabled()]
+    expected[0].setFocus()
+    QApplication.processEvents()
+
+    visited, _ = tab_walk(window)
+
+    assert visited == expected
+
+
+def test_the_read_only_log_hands_tab_on_instead_of_eating_it(qtbot):
+    """The original dead end: the read-only log took a Tab stop and swallowed
+    every later one as an edit keystroke no read-only document can spend."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    # Sync the focus before pressing keys: a key aimed at a widget whose focus
+    # event has not been delivered yet goes nowhere useful.
+    window.log_view.setFocus()
+    QApplication.processEvents()
+
+    QTest.keyClick(window.log_view, Qt.Key_Tab)
+    assert QApplication.focusWidget() is window.clear_log_button
+
+    # The ring runs both ways: back out of Clear into the log, and out of the
+    # log into the process panel's controls.
+    QTest.keyClick(window.clear_log_button, Qt.Key_Backtab)
+    assert QApplication.focusWidget() is window.log_view
+    QTest.keyClick(window.log_view, Qt.Key_Backtab)
+    assert QApplication.focusWidget() is window.process_panel.add_process_button
+
+
 def test_status_column_color_matches_status(qtbot):
     from ui.main_window import MainWindow
     from ui.services_panel import _STATUS_COLORS

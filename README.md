@@ -231,6 +231,20 @@ reporting back into a row that no longer exists would be a bug waiting to happen
 Removing every service is allowed: the list can be empty, and **+ Add Service**
 is how you fill it again.
 
+## Getting around with the keyboard
+
+Tab walks every button in the order it sits on screen: down each service row
+(kill, stop, start, restart, remove), then Stop All, Start All, Restart All,
+Refresh and Add Service, then down the process rows the same way, Add Process,
+the log, and Clear — and back to the first service row. Shift+Tab runs the same
+ring backwards. The walk follows the screen rather than the order widgets were
+built in, and it is relaid as services and processes come and go, so a row
+added later takes its natural place in it. Buttons that are disabled — a kill
+with no PID, Start All over an all-running list — are stepped over rather than
+stopping the walk. The log view is read-only, so Tab leaves it instead of
+being eaten as an edit keystroke; the groups' unfold toggle in the process
+table is the one pointer-only control.
+
 ## Watching processes
 
 The second table watches executables rather than services. What you track is the

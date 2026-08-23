@@ -259,6 +259,21 @@ class ProcessPanel(QWidget):
         """Put widths saved by a previous session back on the draggable columns."""
         restore_column_widths(self.table, saved)
 
+    def row_action_buttons(self) -> list[QWidget]:
+        """Per-row buttons in reading order for the window's Tab walk: kill,
+        then the folder button, then the trash, row by row. The painted group
+        toggle is not a widget, so it has no slot in the chain -- it stays a
+        pointer-only control."""
+        buttons: list[QWidget] = []
+        for row in range(self.table.rowCount()):
+            for column in (_PID_COL, _ACTIONS_COL, _REMOVE_COL):
+                widget = self.table.cellWidget(row, column)
+                if widget is not None:
+                    # Children come back in insertion order, which is the layout's
+                    # left-to-right order.
+                    buttons += widget.findChildren(QPushButton)
+        return buttons
+
     # -- rendering --
 
     def _desired_rows(self) -> list[RowKey]:

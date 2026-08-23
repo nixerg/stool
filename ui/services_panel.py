@@ -268,6 +268,21 @@ class ServicesPanel(QWidget):
         """Put widths saved by a previous session back on the draggable columns."""
         restore_column_widths(self.table, saved)
 
+    def row_action_buttons(self) -> list[QWidget]:
+        """This table's per-row buttons in reading order: row by row, and left
+        to right within a row -- kill, stop/start/restart, then the trash. The
+        window walks the list to lay the Tab order through the rows before the
+        buttons below the table."""
+        buttons: list[QWidget] = []
+        for row in range(self.table.rowCount()):
+            for column in (_PID_COL, _ACTIONS_COL, _REMOVE_COL):
+                widget = self.table.cellWidget(row, column)
+                if widget is not None:
+                    # Children come back in insertion order, which is the layout's
+                    # left-to-right order.
+                    buttons += widget.findChildren(QPushButton)
+        return buttons
+
     def _update_refresh_age(self) -> None:
         if self._last_refresh is None:
             self.refresh_age_label.setText("not refreshed yet")
