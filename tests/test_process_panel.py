@@ -116,6 +116,17 @@ def reveal_visible(panel, row):
     return widget.findChild(QPushButton, "reveal_button").isVisible()
 
 
+def toggle_visible(panel, row):
+    widget = panel.table.cellWidget(row, _ACTIONS_COL)
+    return widget.findChild(QPushButton, "expand_button").isVisible()
+
+
+def click_toggle(panel, row=0):
+    """Fold or unfold a source's group through the button itself, so the tests
+    exercise the same path a click does rather than poking `_expanded`."""
+    panel.table.cellWidget(row, _ACTIONS_COL).findChild(QPushButton, "expand_button").click()
+
+
 def test_a_tracked_source_with_nothing_running_shows_one_placeholder(tmp_path):
     panel = make_panel(tmp_path)
 
@@ -134,21 +145,136 @@ def test_one_instance_shows_one_row(tmp_path):
     assert row_texts(panel, 0) == ("Sim Worker", "4812", "Running")
 
 
-def test_second_instance_appends_a_row_with_a_blank_name(tmp_path):
+def test_a_multi_instance_source_collapses_to_its_oldest_row_by_default(tmp_path):
+    """Collapsed is the resting state: a program that runs copies of itself by
+    design would otherwise flood the table, so until the user unfolds a source
+    only its oldest instance -- the one shown first anyway -- gets a row."""
     panel = make_panel(tmp_path)
-    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0)]})
 
     panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
 
-    assert panel.table.rowCount() == 2
+    assert panel.table.rowCount() == 1
     assert row_texts(panel, 0) == ("Sim Worker", "4812", "Running")
-    assert row_texts(panel, 1) == ("", "5104", "Running")
+
+
+def test_expand_reveals_all_instances_and_collapse_returns_to_the_oldest(tmp_path):
+    panel = make_panel(tmp_path)
+    panel.apply_poll({
+        WORKER_KEY: [
+            instance(4812, create_time=1.0),
+            instance(5104, create_time=2.0),
+            instance(3333, create_time=3.0),
+        ]
+    })
+
+    click_toggle(panel)
+
+    # Oldest first even though 3333 sorts before them by PID: order comes from
+    # start time, so a restarted process does not shuffle the rows.
+    assert panel.table.rowCount() == 3
+    assert [row_texts(panel, r)[1] for r in range(3)] == ["4812", "5104", "3333"]
+    # Only the group's main row carries the name; continuation rows stay blank.
+    assert [row_texts(panel, r)[0] for r in range(3)] == ["Sim Worker", "", ""]
+
+    click_toggle(panel)
+
+    assert panel.table.rowCount() == 1
+    assert row_texts(panel, 0) == ("Sim Worker", "4812", "Running")
+
+
+def test_an_instance_starting_while_expanded_appends_a_blank_named_row(tmp_path):
+    """A group already unfolded grows through the ordinary diff: the newcomer
+    lands at the end of the group -- start time order -- unnamed, like every row
+    below the main one."""
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    click_toggle(panel)
+
+    panel.apply_poll({
+        WORKER_KEY: [
+            instance(4812, create_time=1.0),
+            instance(5104, create_time=2.0),
+            instance(6000, create_time=3.0),
+        ]
+    })
+
+    assert panel.table.rowCount() == 3
+    assert [row_texts(panel, r)[0] for r in range(3)] == ["Sim Worker", "", ""]
+    assert [row_texts(panel, r)[1] for r in range(3)] == ["4812", "5104", "6000"]
+
+
+def test_placeholder_and_single_instance_groups_offer_no_toggle(tmp_path):
+    """A toggle over nothing -- or over exactly one instance -- would promise an
+    expansion it cannot perform."""
+    panel = make_panel(tmp_path, processes=[
+        ProcessConfig(path=WORKER, display_name="Sim Worker"),
+        ProcessConfig(path=TRACER, display_name="Tracer"),
+    ])
+
+    panel.apply_poll({WORKER_KEY: [], TRACER_KEY: [instance(900, path=TRACER)]})
+
+    assert panel.table.rowCount() == 2
+    assert row_texts(panel, 0) == ("Sim Worker", "—", "Not exist")
+    assert toggle_visible(panel, 0) is False
+    assert toggle_visible(panel, 1) is False
+
+
+def test_instances_dropping_to_one_while_expanded_auto_collapses(tmp_path):
+    """An expanded view of one instance has lost its point. The group folds of
+    its own accord rather than keeping a shape the facts no longer support."""
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    click_toggle(panel)
+    assert panel.table.rowCount() == 2
+
+    panel.apply_poll({WORKER_KEY: [instance(5104, create_time=2.0)]})
+
+    # The survivor keeps its widgets -- its RowKey survived the diff -- but it
+    # is the main row now, and with one instance there is nothing to expand.
+    assert panel.table.rowCount() == 1
+    assert row_texts(panel, 0) == ("Sim Worker", "5104", "Running")
+    assert trash_visible(panel, 0) is True
+    assert reveal_visible(panel, 0) is True
+    assert toggle_visible(panel, 0) is False
+
+
+def test_an_expanded_group_rides_out_identical_polls_without_churn(tmp_path):
+    """The poll tick re-renders twice a second; expansion must neither reset nor
+    rebuild rows, or the cell widgets under the pointer die with every tick."""
+    panel = make_panel(tmp_path)
+    poll = {WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]}
+    panel.apply_poll(poll)
+    click_toggle(panel)
+    kept_pid_widget = panel.table.cellWidget(1, _PID_COL)
+
+    panel.apply_poll(dict(poll))
+    panel.apply_poll(dict(poll))
+
+    assert panel.table.rowCount() == 2
+    assert panel.table.cellWidget(1, _PID_COL) is kept_pid_widget
+
+
+def test_killing_a_child_row_still_targets_that_instance(tmp_path, monkeypatch):
+    """The kill button is per-instance, so it must work below the main row too --
+    unfolding a group may not take away the way to end one specific PID."""
+    panel, controller, _ = make_panel_with_config(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    click_toggle(panel)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+
+    panel._on_kill_clicked((WORKER_KEY, 5104))
+    for worker in list(panel._workers):
+        worker.wait(3000)
+
+    assert controller.killed == [(5104, "Sim Worker")]
 
 
 def test_only_the_first_row_of_a_group_carries_the_trash_button(tmp_path):
     panel = make_panel(tmp_path)
 
     panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    # Continuation rows exist only while the group is unfolded.
+    click_toggle(panel)
 
     assert trash_visible(panel, 0) is True
     assert trash_visible(panel, 1) is False
@@ -160,6 +286,7 @@ def test_only_the_first_row_of_a_group_carries_the_reveal_button(tmp_path):
     panel = make_panel(tmp_path)
 
     panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    click_toggle(panel)
 
     assert reveal_visible(panel, 0) is True
     assert reveal_visible(panel, 1) is False
@@ -216,6 +343,7 @@ def test_a_source_missing_from_disk_is_refused_with_a_message(tmp_path, monkeypa
 def test_one_of_two_exiting_removes_only_that_row(tmp_path):
     panel = make_panel(tmp_path)
     panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    click_toggle(panel)
     kept = panel.table.cellWidget(0, _PID_COL)
 
     panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0)]})
@@ -247,7 +375,11 @@ def test_a_process_starting_reuses_the_placeholder_row(tmp_path):
     assert row_texts(panel, 0) == ("Sim Worker", "4812", "Running")
 
 
-def test_the_oldest_exiting_hands_the_name_and_trash_to_the_next_row(tmp_path):
+def test_the_oldest_exiting_while_collapsed_leaves_the_new_oldest_whole(tmp_path):
+    """The trickiest spot in the collapsed model: the displayed row IS the oldest
+    instance, so when it exits the survivor takes over the row -- by a rebuild,
+    because the RowKey's PID changed. Everything source-level must land on the
+    rebuilt row rather than staying behind on the PID that exited."""
     panel = make_panel(tmp_path)
     panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
 
@@ -256,6 +388,9 @@ def test_the_oldest_exiting_hands_the_name_and_trash_to_the_next_row(tmp_path):
     assert panel.table.rowCount() == 1
     assert row_texts(panel, 0) == ("Sim Worker", "5104", "Running")
     assert trash_visible(panel, 0) is True
+    assert reveal_visible(panel, 0) is True
+    # One instance left, so there is nothing left to expand either.
+    assert toggle_visible(panel, 0) is False
 
 
 def test_two_sources_are_grouped_in_config_order(tmp_path):
@@ -268,6 +403,7 @@ def test_two_sources_are_grouped_in_config_order(tmp_path):
         WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)],
         TRACER_KEY: [instance(900, path=TRACER, create_time=3.0)],
     })
+    click_toggle(panel)
 
     assert [row_texts(panel, r)[0] for r in range(3)] == ["Sim Worker", "", "Tracer"]
     assert [row_texts(panel, r)[1] for r in range(3)] == ["4812", "5104", "900"]
@@ -279,6 +415,7 @@ def test_instances_are_ordered_by_create_time_not_pid(tmp_path):
     panel = make_panel(tmp_path)
 
     panel.apply_poll({WORKER_KEY: [instance(9000, create_time=1.0), instance(120, create_time=2.0)]})
+    click_toggle(panel)
 
     assert [row_texts(panel, r)[1] for r in range(2)] == ["9000", "120"]
 
@@ -326,6 +463,7 @@ def make_panel_with_config(tmp_path, processes=None):
 def test_rename_writes_display_name_and_relabels_the_group(tmp_path, monkeypatch):
     panel, _, config_path = make_panel_with_config(tmp_path)
     panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    click_toggle(panel)
 
     panel.table.item(0, _NAME_COL).setText("Renamed")
 
@@ -347,6 +485,9 @@ def test_rename_to_empty_reverts(tmp_path):
 def test_remove_drops_the_whole_group_and_the_config_entry(tmp_path, monkeypatch):
     panel, _, config_path = make_panel_with_config(tmp_path)
     panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    # Removed while expanded, so the assertion covers every unfolded row going,
+    # not just the one the placeholder contract would show.
+    click_toggle(panel)
     monkeypatch.setattr(
         QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
     )

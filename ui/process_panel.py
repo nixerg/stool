@@ -44,6 +44,7 @@ from ui.tables import (
     row_icon_button,
     section_heading,
     set_item_text_silently,
+    tinted_icon,
     left_border_header,
 )
 from worker import ActionWorker
@@ -59,6 +60,8 @@ _STATUS_COLORS = {
 
 _KILL_TOOLTIP = "Kill this process"
 _REVEAL_TOOLTIP = "Open this executable's folder in Explorer"
+_EXPAND_TOOLTIP = "Show this source's other instances"
+_COLLAPSE_TOOLTIP = "Show only the oldest instance"
 
 # A row is identified by its source and the PID in it; None is the placeholder.
 RowKey = tuple[str, Optional[int]]
@@ -101,6 +104,10 @@ class ProcessPanel(QWidget):
         self._rows: list[RowKey] = []
         # Last poll's instances, keyed by normalised path.
         self._groups: dict[str, list[ProcessInfo]] = {}
+        # Sources currently unfolded to all their instances. Session-only view
+        # state: never written to the config, and dropped on close with the rest
+        # of the panel.
+        self._expanded: set[str] = set()
         # PIDs with a kill in flight.
         self._busy_pids: set = set()
         self._workers: list = []
@@ -174,8 +181,14 @@ class ProcessPanel(QWidget):
     # -- rendering --
 
     def _desired_rows(self) -> list[RowKey]:
-        """Sources in config order, each expanded to its instances or, when it
-        has none, to a single placeholder.
+        """Sources in config order, each collapsed to its oldest instance or,
+        when it has none, to a single placeholder.
+
+        Collapsed is the default and the resting state: a source running many
+        copies of itself would otherwise flood the table. Only a source the user
+        has unfolded shows all of its instances, oldest first -- the backend
+        orders them by start time, so `instances[0]` is always the one shown
+        while folded.
 
         This is the whole group lifecycle. An instance exiting shrinks the list;
         the last one exiting leaves the placeholder; a process starting on an
@@ -186,10 +199,12 @@ class ProcessPanel(QWidget):
         for proc in self._processes:
             key = normalized_path(proc.path)
             instances = self._groups.get(key, [])
-            if instances:
+            if not instances:
+                desired.append((key, None))
+            elif key in self._expanded:
                 desired.extend((key, inst.pid) for inst in instances)
             else:
-                desired.append((key, None))
+                desired.append((key, instances[0].pid))
         return desired
 
     def _render(self) -> None:
@@ -197,7 +212,16 @@ class ProcessPanel(QWidget):
 
         Diffed rather than rebuilt: rebuilding every row on every poll would
         destroy the cell widget under the pointer twice a second, killing hover
-        and tooltips, and would close a rename editor as fast as it opened."""
+        and tooltips, and would close a rename editor as fast as it opened.
+
+        Expansion is pruned before the diff so a group whose instances have
+        dropped to one folds back of its own accord: an expanded view of a single
+        instance has lost its point, and keeping the stale flag would leave a
+        toggle promising an expansion that no longer offers anything.
+        Identical polls prune nothing and change no rows."""
+        for key in [k for k in self._expanded if len(self._groups.get(k, [])) < 2]:
+            self._expanded.discard(key)
+
         desired = self._desired_rows()
         wanted = set(desired)
 
@@ -245,6 +269,20 @@ class ProcessPanel(QWidget):
         actions_widget = QWidget()
         actions_layout = QHBoxLayout(actions_widget)
         actions_layout.setContentsMargins(ROW_BUTTON_GAP, 0, ROW_BUTTON_GAP, 0)
+        # The group toggle is built on every row, like the other controls, and
+        # hidden where it does not apply -- but its slot is retained when hidden,
+        # so the folder button starts at the same offset from the cell border on
+        # every row instead of sliding left on rows that have no toggle.
+        expand_button = row_icon_button(
+            self, "expand_button", "branch_closed", _EXPAND_TOOLTIP
+        )
+        policy = expand_button.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        expand_button.setSizePolicy(policy)
+        expand_button.clicked.connect(
+            lambda _, p=source_path: self._on_toggle_group_clicked(p)
+        )
+        actions_layout.addWidget(expand_button)
         reveal_button = row_icon_button(self, "reveal_button", "folder", _REVEAL_TOOLTIP)
         # Carries the configured path rather than the row's key: the folder is
         # the source's, whichever instance -- or placeholder -- sits on the row.
@@ -312,6 +350,15 @@ class ProcessPanel(QWidget):
         # controls per group is what makes the grouping legible.
         actions_widget = self.table.cellWidget(row, _ACTIONS_COL)
         actions_widget.findChild(QPushButton, "reveal_button").setVisible(first)
+        # The toggle is a main-row control too, and only promises itself when
+        # there is something behind the one instance shown: a lone instance or a
+        # placeholder offers no expansion. The glyph follows the state -- folded
+        # branches to open them, opened ones to fold them back.
+        expand_button = actions_widget.findChild(QPushButton, "expand_button")
+        expanded = source_path in self._expanded
+        expand_button.setVisible(first and len(self._groups.get(source_path, [])) > 1)
+        expand_button.setIcon(tinted_icon(self, "branch_open" if expanded else "branch_closed"))
+        expand_button.setToolTip(_COLLAPSE_TOOLTIP if expanded else _EXPAND_TOOLTIP)
         remove_button = self.table.cellWidget(row, _REMOVE_COL).findChild(
             QPushButton, "remove_button"
         )
@@ -420,6 +467,19 @@ class ProcessPanel(QWidget):
             )
 
         self.changed.emit()
+
+    def _on_toggle_group_clicked(self, source_path: str) -> None:
+        """Fold or unfold this source's group between one row and all of them.
+
+        Pure view state, and deliberately quiet: no config write -- the choice
+        lasts this session only -- and no `changed`, since the window would only
+        re-poll for data the last poll already delivered. Rendering straight off
+        the instances in hand keeps the toggle instant."""
+        if source_path in self._expanded:
+            self._expanded.discard(source_path)
+        else:
+            self._expanded.add(source_path)
+        self._render()
 
     def _on_reveal_clicked(self, source_path: str) -> None:
         """Open the folder holding this source's executable, file selected.

@@ -233,17 +233,30 @@ The second table watches executables rather than services. What you track is the
 because the process you meant is gone the next time it restarts and its PID is
 somebody else's by then.
 
-One source therefore shows as many rows as it has running instances, oldest
-first, since they are ordered by start time. A source with nothing running does
-not disappear: it keeps a single row reading `Not exist`, so a program you are
-watching precisely because it should be up is still visible when it is not. An
-instance exiting removes its row, the last one exiting leaves the placeholder,
-and a new instance takes the placeholder's place.
+A source therefore shows a single row even while several of its instances run,
+collapsed by default, and the row it shows is the oldest instance — instances
+are ordered by start time, so it is the one that started first. A source with
+nothing running does not disappear: it keeps a single row reading `Not exist`,
+so a program you are watching precisely because it should be up is still visible
+when it is not.
 
-Only the group's first row carries the source-level things — the name, the trash
-button, the folder button, and the double-click rename. The rows below it show a
-blank name, which is what makes the grouping readable without a separator, and
-their PID and kill button are their own.
+When more than one instance of a source is running, a branch button appears
+beside the folder button in the Actions column. Clicking it unfolds the group to
+one row per instance, oldest first; clicking again folds it back to the oldest
+alone. The unfolding lasts this session only — it is how you are looking at the
+list, not a setting — and it folds itself back up if the instances drop to one,
+since an expanded view of a single process would have nothing left to show.
+
+Only the group's first row carries the source-level things — the name, the
+branch button, the trash button, the folder button, and the double-click rename.
+The rows below it show a blank name, which is what makes the grouping readable
+without a separator, and their PID and kill button are their own: any instance
+can be killed individually, folded away or not.
+
+While collapsed, the row follows the group's oldest survivor: if the instance
+shown exits, the next-oldest takes its place on the same row, name and buttons
+included. An instance exiting never widens the table — removing rows is what
+unfolding is for.
 
 The two tables are captioned **Services** and **Processes**, and the divider you
 drag between them carries a rule. Both are there for the same reason: the two
@@ -272,8 +285,9 @@ running on the machine, one row per process, with its name, PID and path.
 
 What it adds, though, is the *executable*. Pressing **Add all** over fourteen
 `chrome.exe` rows adds one entry, not fourteen — the fourteen rows are fourteen
-instances of one thing to watch, and once it is added they come back as fourteen
-rows in the process table. **Add** adds the executable behind the selected row.
+instances of one thing to watch, and once it is added they come back as one
+collapsed row that unfolds to fourteen when its branch button is clicked.
+**Add** adds the executable behind the selected row.
 
 Processes whose path Windows will not disclose are listed greyed out and cannot
 be added: a process the app cannot identify is one it cannot track, since the
