@@ -240,18 +240,21 @@ nothing running does not disappear: it keeps a single row reading `Not exist`,
 so a program you are watching precisely because it should be up is still visible
 when it is not.
 
-When more than one instance of a source is running, a branch button appears
-beside the folder button in the Actions column. Clicking it unfolds the group to
-one row per instance, oldest first; clicking again folds it back to the oldest
-alone. The unfolding lasts this session only — it is how you are looking at the
-list, not a setting — and it folds itself back up if the instances drop to one,
-since an expanded view of a single process would have nothing left to show.
+When more than one instance of a source is running, a branch button appears in
+the name cell, ahead of the name — where a tree puts its twisty. Clicking it
+unfolds the group to one row per instance, oldest first; clicking again folds it
+back to the oldest alone. The unfolding lasts this session only — it is how you
+are looking at the list, not a setting — and it folds itself back up if the
+instances drop to one, since an expanded view of a single process would have
+nothing left to show.
 
-Only the group's first row carries the source-level things — the name, the
-branch button, the trash button, the folder button, and the double-click rename.
-The rows below it show a blank name, which is what makes the grouping readable
-without a separator, and their PID and kill button are their own: any instance
-can be killed individually, folded away or not.
+Only the group's first row carries the source-level things — the branch button
+ahead of the name, the trash button, the folder button, and the double-click
+rename. The rows below it show a blank name, which is what makes the grouping
+readable without a separator, and their PID and kill button are their own: any
+instance can be killed individually, folded away or not. Rows without a toggle
+keep its space reserved, so every name starts from the same offset and nothing
+slides when groups appear or fold.
 
 While collapsed, the row follows the group's oldest survivor: if the instance
 shown exits, the next-oldest takes its place on the same row, name and buttons
@@ -265,7 +268,9 @@ process rows and the buttons above them read as the bottom of one long list.
 Columns resize from their left border only: grab the left edge of a heading —
 from either side of the line — and that edge follows the mouse while the
 column's far side holds still, so nothing slides. The name column takes what
-the others leave.
+the others leave. The table holds its vertical scrollbar's width from the
+start, so a list growing past the window's height — as a group does when it
+unfolds — never shoves the columns sideways the moment the bar appears.
 
 Renaming works as it does for services: double-click the name, and the new label
 is written back to the config as `display_name`. It changes nothing about which

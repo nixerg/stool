@@ -9,8 +9,8 @@ import os
 import subprocess
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QRect, QEvent, Qt, Signal
+from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -18,8 +18,11 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QStyleOptionViewItem,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -35,6 +38,7 @@ from process_manager import ProcessInfo, ProcessStatus, normalized_path
 from ui.add_process_dialog import AddProcessDialog
 from ui.tables import (
     ROW_BUTTON_GAP,
+    ROW_BUTTON_SIZE,
     STATUS_COLUMN_WIDTH,
     elide_instead_of_wrapping,
     interactive_column_widths,
@@ -63,8 +67,21 @@ _REVEAL_TOOLTIP = "Open this executable's folder in Explorer"
 _EXPAND_TOOLTIP = "Show this source's other instances"
 _COLLAPSE_TOOLTIP = "Show only the oldest instance"
 
+# What the name cell keeps for the group toggle: gap, glyph, gap. The delegate
+# starts the name text -- and the rename editor -- this far in, on every row,
+# whether or not that row currently shows a toggle.
+_NAME_TEXT_INSET = 2 * ROW_BUTTON_GAP + ROW_BUTTON_SIZE
+
 # A row is identified by its source and the PID in it; None is the placeholder.
 RowKey = tuple[str, Optional[int]]
+
+# The viewport events that carry a mouse position the toggle cares about.
+_MOUSE_EVENTS = (
+    QEvent.Type.MouseButtonPress,
+    QEvent.Type.MouseButtonRelease,
+    QEvent.Type.MouseButtonDblClick,
+    QEvent.Type.MouseMove,
+)
 
 
 def reveal_in_explorer(path: str) -> None:
@@ -77,6 +94,51 @@ def reveal_in_explorer(path: str) -> None:
     when it succeeds), and blocking the UI thread on it would only stall the
     table."""
     subprocess.Popen(["explorer", f"/select,{os.path.normpath(path)}"])
+
+
+class _NameCellDelegate(QStyledItemDelegate):
+    """Starts the name text clear of the toggle zone, and paints the toggle.
+
+    The zone is reserved on every row -- not only rows showing a toggle -- so
+    the name starts from one offset no matter what the last poll brought, and
+    the rename editor is shaped to match. The toggle itself is drawn rather
+    than being a widget: a cell widget on the name column would make Qt refuse
+    to open the in-place rename editor at all, since a widget-owned index is
+    not editable. Input for the drawn control is answered by the panel's
+    viewport event filter."""
+
+    HOVER_TINT = QColor(127, 127, 127, 60)
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self._panel = panel
+        self._glyphs: dict[str, QIcon] = {}
+
+    def _glyph(self, state: str) -> QIcon:
+        if state not in self._glyphs:
+            self._glyphs[state] = tinted_icon(self._panel, state)
+        return self._glyphs[state]
+
+    def paint(self, painter, option, index) -> None:
+        row = index.row()
+        rect = self._panel.group_toggle_rect(row)
+        if rect is not None:
+            # The hover tint is what says the glyph is clickable, matching the
+            # stylesheet the real row buttons get.
+            if self._panel._hover == (row, True):
+                painter.fillRect(rect, self.HOVER_TINT)
+            expanded = self._panel._rows[row][0] in self._panel._expanded
+            self._glyph("branch_open" if expanded else "branch_closed").paint(
+                painter, rect, Qt.AlignmentFlag.AlignCenter
+            )
+        option = QStyleOptionViewItem(option)
+        option.rect.adjust(_NAME_TEXT_INSET, 0, 0, 0)
+        super().paint(painter, option, index)
+
+    def updateEditorGeometry(self, editor, option, index) -> None:
+        option = QStyleOptionViewItem(option)
+        option.rect.adjust(_NAME_TEXT_INSET, 0, 0, 0)
+        super().updateEditorGeometry(editor, option, index)
 
 
 class ProcessPanel(QWidget):
@@ -111,6 +173,13 @@ class ProcessPanel(QWidget):
         # PIDs with a kill in flight.
         self._busy_pids: set = set()
         self._workers: list = []
+        # Where the pointer last was, as (row, inside-the-toggle): the painted
+        # toggle's hover tint needs it, the way a real button gets one free.
+        self._hover = (None, False)
+        # Set between a press that hit the toggle and its release: the release
+        # (and any double click in between) belongs to the toggle and must not
+        # reach the table as an edit attempt or a selection.
+        self._press_swallowed = False
 
         self._build_ui()
         self._render()
@@ -139,6 +208,18 @@ class ProcessPanel(QWidget):
             widths={_PID_COL: pid_column_width(self.table), _STATUS_COL: STATUS_COLUMN_WIDTH},
         )
         self.table.horizontalHeader().setHighlightSections(False)
+        # Held open from the first frame: a bar that appears only when rows
+        # outgrow the window shrinks the viewport by its width as it arrives,
+        # shoving every column sideways -- most visibly when unfolding a group
+        # adds half of its rows in one click.
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        # The name text starts after the toggle zone, which the delegate also
+        # paints (see the delegate).
+        self.table.setItemDelegateForColumn(_NAME_COL, _NameCellDelegate(self))
+        # The painted toggle's input arrives at the viewport; the panel filters
+        # it into clicks, hover tints and tooltips (see eventFilter).
+        self.table.viewport().setMouseTracking(True)
+        self.table.viewport().installEventFilter(self)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.DoubleClicked)
@@ -254,6 +335,10 @@ class ProcessPanel(QWidget):
         self.table.setItem(row, _STATUS_COL, status_item)
         self.table.blockSignals(False)
 
+        # No cell widget on the name column: the group toggle is painted by the
+        # delegate into the zone the text is inset by, because a widget-owned
+        # index would make Qt refuse to open the rename editor.
+
         pid_widget = QWidget()
         pid_layout = QHBoxLayout(pid_widget)
         pid_layout.setContentsMargins(ROW_BUTTON_GAP, 0, ROW_BUTTON_GAP, 0)
@@ -269,20 +354,6 @@ class ProcessPanel(QWidget):
         actions_widget = QWidget()
         actions_layout = QHBoxLayout(actions_widget)
         actions_layout.setContentsMargins(ROW_BUTTON_GAP, 0, ROW_BUTTON_GAP, 0)
-        # The group toggle is built on every row, like the other controls, and
-        # hidden where it does not apply -- but its slot is retained when hidden,
-        # so the folder button starts at the same offset from the cell border on
-        # every row instead of sliding left on rows that have no toggle.
-        expand_button = row_icon_button(
-            self, "expand_button", "branch_closed", _EXPAND_TOOLTIP
-        )
-        policy = expand_button.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        expand_button.setSizePolicy(policy)
-        expand_button.clicked.connect(
-            lambda _, p=source_path: self._on_toggle_group_clicked(p)
-        )
-        actions_layout.addWidget(expand_button)
         reveal_button = row_icon_button(self, "reveal_button", "folder", _REVEAL_TOOLTIP)
         # Carries the configured path rather than the row's key: the folder is
         # the source's, whichever instance -- or placeholder -- sits on the row.
@@ -312,6 +383,95 @@ class ProcessPanel(QWidget):
             if normalized_path(proc.path) == source_path:
                 return proc
         return None
+
+    def group_toggle_rect(self, row: int) -> QRect | None:
+        """The painted group toggle's rectangle in viewport coordinates, or None
+        when this row offers no toggle.
+
+        The rule lives here rather than in the painter so clicks and tooltips
+        answer exactly what is drawn: only a group's main row carries it, and
+        only when more than one instance is running -- a lone instance or a
+        placeholder offers no expansion."""
+        if not 0 <= row < len(self._rows):
+            return None
+        source_path, _ = self._rows[row]
+        if not self._is_first_of_group(row):
+            return None
+        if len(self._groups.get(source_path, [])) < 2:
+            return None
+        cell = self.table.visualItemRect(self.table.item(row, _NAME_COL))
+        return QRect(
+            ROW_BUTTON_GAP,
+            cell.center().y() - ROW_BUTTON_SIZE // 2,
+            ROW_BUTTON_SIZE,
+            ROW_BUTTON_SIZE,
+        )
+
+    def group_toggle_visible(self, row: int) -> bool:
+        return self.group_toggle_rect(row) is not None
+
+    def eventFilter(self, obj, event) -> bool:
+        """Answers input for the painted name-cell toggle: presses toggle the
+        group, the hover tint follows the pointer, and the tooltip names the
+        action. Everything outside the toggle's rectangle falls through to the
+        table untouched, which is what keeps double-click rename working."""
+        if obj is not self.table.viewport():
+            return super().eventFilter(obj, event)
+
+        t = event.type()
+        if t == QEvent.Type.ToolTip:
+            # A help event carries pos(), not position(); and around the glyph
+            # the item's own tooltip -- the configured path -- must keep working.
+            pos = event.pos()
+            row = self.table.rowAt(pos.y())
+            rect = self.group_toggle_rect(row) if row >= 0 else None
+            if rect is not None and rect.contains(pos):
+                expanded = self._rows[row][0] in self._expanded
+                QToolTip.showText(
+                    event.globalPos(),
+                    _COLLAPSE_TOOLTIP if expanded else _EXPAND_TOOLTIP,
+                    self.table,
+                )
+                return True
+            return super().eventFilter(obj, event)
+
+        if t not in _MOUSE_EVENTS:
+            if t == QEvent.Type.Leave and self._hover != (None, False):
+                self._hover = (None, False)
+                # A press dragged off the glyph is no longer the toggle's.
+                self._press_swallowed = False
+                self.table.viewport().update()
+            return super().eventFilter(obj, event)
+
+        position = event.position().toPoint()
+        row = self.table.rowAt(position.y())
+        rect = self.group_toggle_rect(row) if row >= 0 else None
+        on_toggle = rect is not None and rect.contains(position)
+
+        if t == QEvent.Type.MouseButtonPress and on_toggle:
+            self._on_toggle_group_clicked(self._rows[row][0])
+            self._press_swallowed = True
+            return True
+        # A press that hit the toggle owns its release, and any double click in
+        # between: none of those may reach the table, or a fast double click on
+        # the glyph would open the rename editor.
+        if self._press_swallowed and t in (
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.MouseButtonDblClick,
+            QEvent.Type.MouseMove,
+        ):
+            if t == QEvent.Type.MouseButtonRelease:
+                self._press_swallowed = False
+            return True
+
+        if t == QEvent.Type.MouseMove:
+            hovered = (row, on_toggle) if rect is not None else (None, False)
+            if hovered != self._hover:
+                self._hover = hovered
+                # Repaint so the tint can follow the pointer.
+                self.table.viewport().update()
+
+        return super().eventFilter(obj, event)
 
     def _refresh_row(self, row: int) -> None:
         source_path, pid = self._rows[row]
@@ -350,19 +510,12 @@ class ProcessPanel(QWidget):
         # controls per group is what makes the grouping legible.
         actions_widget = self.table.cellWidget(row, _ACTIONS_COL)
         actions_widget.findChild(QPushButton, "reveal_button").setVisible(first)
-        # The toggle is a main-row control too, and only promises itself when
-        # there is something behind the one instance shown: a lone instance or a
-        # placeholder offers no expansion. The glyph follows the state -- folded
-        # branches to open them, opened ones to fold them back.
-        expand_button = actions_widget.findChild(QPushButton, "expand_button")
-        expanded = source_path in self._expanded
-        expand_button.setVisible(first and len(self._groups.get(source_path, [])) > 1)
-        expand_button.setIcon(tinted_icon(self, "branch_open" if expanded else "branch_closed"))
-        expand_button.setToolTip(_COLLAPSE_TOOLTIP if expanded else _EXPAND_TOOLTIP)
         remove_button = self.table.cellWidget(row, _REMOVE_COL).findChild(
             QPushButton, "remove_button"
         )
         remove_button.setVisible(first)
+        # The name-cell toggle needs no refresh pass: the delegate reads live
+        # state while painting, and every poll repaints through here.
 
     # -- handlers, completed in Task 8 --
 

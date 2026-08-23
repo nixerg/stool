@@ -5,7 +5,7 @@ import pytest
 
 QT_AVAILABLE = True
 try:
-    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtCore import QCoreApplication, QEvent, Qt
     from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 except Exception:
     QT_AVAILABLE = False
@@ -117,14 +117,22 @@ def reveal_visible(panel, row):
 
 
 def toggle_visible(panel, row):
-    widget = panel.table.cellWidget(row, _ACTIONS_COL)
-    return widget.findChild(QPushButton, "expand_button").isVisible()
+    return panel.group_toggle_visible(row)
 
 
 def click_toggle(panel, row=0):
-    """Fold or unfold a source's group through the button itself, so the tests
-    exercise the same path a click does rather than poking `_expanded`."""
-    panel.table.cellWidget(row, _ACTIONS_COL).findChild(QPushButton, "expand_button").click()
+    """Fold or unfold a source's group by clicking the painted toggle the way a
+    mouse would -- press and release inside its zone on the viewport -- so the
+    tests go through the panel's real input path rather than poking
+    `_expanded`."""
+    from PySide6.QtTest import QTest
+
+    QTest.mouseClick(
+        panel.table.viewport(),
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        panel.group_toggle_rect(row).center(),
+    )
 
 
 def test_a_tracked_source_with_nothing_running_shows_one_placeholder(tmp_path):
@@ -217,6 +225,102 @@ def test_placeholder_and_single_instance_groups_offer_no_toggle(tmp_path):
     assert row_texts(panel, 0) == ("Sim Worker", "—", "Not exist")
     assert toggle_visible(panel, 0) is False
     assert toggle_visible(panel, 1) is False
+
+
+def test_the_group_toggle_is_painted_ahead_of_the_name(tmp_path):
+    """Left of the name, where a tree puts its twisty. The glyph is drawn by the
+    delegate into a fixed zone rather than laid over the cell as a widget -- a
+    widget-owned index is one Qt refuses to edit in place -- so its rectangle
+    is measured against the same inset the text starts at."""
+    from ui.process_panel import _NAME_TEXT_INSET
+
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+
+    rect = panel.group_toggle_rect(0)
+    assert rect is not None
+    assert rect.left() >= 0 and rect.right() <= _NAME_TEXT_INSET
+
+
+def test_rows_without_a_toggle_keep_the_reserved_zone(tmp_path):
+    """Placeholder and single-instance rows draw no toggle, but every row's text
+    carries the same delegate inset, so names never slide between rows
+    depending on what the last poll brought."""
+    from ui.process_panel import _NameCellDelegate
+
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: []})
+
+    assert panel.group_toggle_visible(0) is False
+    assert isinstance(panel.table.itemDelegateForColumn(_NAME_COL), _NameCellDelegate)
+
+
+def test_a_double_click_past_the_toggle_still_renames_in_place(qtbot, tmp_path):
+    """The toggle is painted, so the name item underneath stays untouched and
+    editable -- this pins that the delegate has not regressed the established
+    double-click rename, and that the editor opens inset, lined up with the
+    text it edits instead of reaching under the toggle zone."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLineEdit
+
+    from ui.process_panel import _NAME_TEXT_INSET
+
+    panel = make_panel(tmp_path)
+    qtbot.addWidget(panel)
+
+    rect = panel.table.visualItemRect(panel.table.item(0, _NAME_COL))
+    pos = QPoint(rect.left() + _NAME_TEXT_INSET + 8, rect.center().y())
+    # A real double click is two clicks: Qt delivers press, release, then the
+    # double click -- sending only the last never starts an edit.
+    QTest.mousePress(panel.table.viewport(), Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier, pos)
+    QTest.mouseRelease(panel.table.viewport(), Qt.MouseButton.LeftButton,
+                       Qt.KeyboardModifier.NoModifier, pos)
+    QTest.mouseDClick(panel.table.viewport(), Qt.MouseButton.LeftButton,
+                      Qt.KeyboardModifier.NoModifier, pos)
+
+    editor = panel.table.findChild(QLineEdit)
+    assert editor is not None
+    assert editor.geometry().left() >= _NAME_TEXT_INSET
+
+
+def test_a_double_click_on_the_toggle_never_opens_the_editor(tmp_path):
+    """The glyph owns its clicks: the full double-click sequence over it folds
+    and unfolds the group without any of it landing on the table as an edit
+    request on the name beside it."""
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLineEdit
+
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    center = panel.group_toggle_rect(0).center()
+
+    # press, release, press, double click, release -- what a real fast
+    # double click delivers.
+    QTest.mousePress(panel.table.viewport(), Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier, center)
+    QTest.mouseRelease(panel.table.viewport(), Qt.MouseButton.LeftButton,
+                       Qt.KeyboardModifier.NoModifier, center)
+    QTest.mousePress(panel.table.viewport(), Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier, center)
+    QTest.mouseDClick(panel.table.viewport(), Qt.MouseButton.LeftButton,
+                      Qt.KeyboardModifier.NoModifier, center)
+    QTest.mouseRelease(panel.table.viewport(), Qt.MouseButton.LeftButton,
+                       Qt.KeyboardModifier.NoModifier, center)
+
+    assert panel.table.findChild(QLineEdit) is None
+    # Two presses over the glyph: expanded, then folded back.
+    assert panel.table.rowCount() == 1
+
+
+def test_the_vertical_scrollbar_width_is_held_from_the_start(tmp_path):
+    """Held open from the first frame: a bar that appears only when unfolding
+    pushes rows past the window's height would shrink the viewport by its own
+    width as it arrived, shoving every column sideways mid-interaction."""
+    panel = make_panel(tmp_path)
+
+    assert panel.table.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOn
 
 
 def test_instances_dropping_to_one_while_expanded_auto_collapses(tmp_path):
