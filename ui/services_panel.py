@@ -37,7 +37,6 @@ from ui.tables import (
     CONTROL_TABLE_STYLE,
     ROW_BUTTON_GAP,
     elide_instead_of_wrapping,
-    header_style,
     make_columns_resizable,
     pid_column_width,
     row_icon_button,
@@ -190,7 +189,8 @@ class ServicesPanel(QWidget):
                 _STARTUP_COL: _STARTUP_COLUMN_WIDTH,
             },
         )
-        self.table.horizontalHeader().setStyleSheet(header_style(self.palette()))
+        # No header styling of its own: the default header is the look the
+        # process table uses, and one look for both tables reads as one system.
         self.table.horizontalHeader().setHighlightSections(False)
         self.table.verticalHeader().setVisible(False)
         # The table is a control surface, not a document: apart from the name,

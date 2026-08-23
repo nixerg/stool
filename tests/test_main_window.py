@@ -1400,42 +1400,18 @@ def test_removing_a_service_keeps_the_kill_buttons_on_the_right_rows(qtbot, tmp_
     qtbot.waitUntil(lambda: controller.kill_calls == [("W32Time", 222)], timeout=2000)
 
 
-def test_table_header_is_distinct_from_the_rows(qtbot):
-    from PySide6.QtGui import QColor, QImage
+def test_both_tables_use_the_same_default_header(qtbot):
+    """The services table once wore its own tinted header; the default one the
+    process table uses is the look, and one look for both reads as one system."""
     from ui.main_window import MainWindow
 
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
-    window.show()
-    qtbot.waitExposed(window)
 
-    header = window.services_panel.table.horizontalHeader()
-    image = QImage(header.size(), QImage.Format.Format_ARGB32)
-    header.render(image)
-    header_color = QColor(image.pixelColor(header.width() // 2, header.height() // 2))
-
-    row_color = window.services_panel.table.palette().base().color()
-    # "Differs from", not "is darker than": on a dark palette the header is the
-    # lighter of the two, and demanding darker would make dark mode a failure.
-    assert abs(header_color.lightness() - row_color.lightness()) > 20, (
-        f"header {header_color.name()} does not stand off the rows {row_color.name()}"
-    )
+    assert window.services_panel.table.horizontalHeader().styleSheet() == ""
+    assert window.process_panel.table.horizontalHeader().styleSheet() == ""
 
 
-def test_the_header_follows_a_dark_palette(qtbot):
-    """A pinned light grey leaves the near-white text a dark theme supplies sitting
-    on it, which is how the column headings become unreadable."""
-    from PySide6.QtGui import QColor, QPalette
-    from ui.tables import header_style
-
-    dark = QPalette()
-    dark.setColor(QPalette.ColorRole.Base, QColor("#1e1e1e"))
-    dark.setColor(QPalette.ColorRole.Text, QColor("#f0f0f0"))
-
-    style = header_style(dark)
-
-    background = QColor(style.split("background-color: ")[1].split(";")[0])
-    assert background.lightness() > QColor("#1e1e1e").lightness()
 
 
 def double_click_cell(qtbot, window, row, col):
