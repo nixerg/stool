@@ -508,9 +508,9 @@ def test_tab_walks_every_control_in_screen_order_and_wraps(qtbot):
     tables' widgets, so it landed mid-walk -- and died outright once inside the
     tables: Qt will not traverse into or between an item view's cell widgets
     from the focused widget's side. The window now reroutes Tab through its own
-    traversal over an explicit screen-order chain: down each service row, then
-    the buttons under the table, then Add Process, the log and Clear, and back
-    to the first service row."""
+    traversal over an explicit screen-order chain: down each service row, Add
+    Service, Stop All / Start All / Restart All / Refresh, then Add Process,
+    Clear, and back to the first service row."""
     from ui.main_window import MainWindow
 
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
@@ -523,13 +523,12 @@ def test_tab_walks_every_control_in_screen_order_and_wraps(qtbot):
     services = window.services_panel
     expected = [
         *services.row_action_buttons(),
+        services.add_service_button,
         services.stop_all_button,
         services.start_all_button,
         services.restart_all_button,
         services.refresh_button,
-        services.add_service_button,
         window.process_panel.add_process_button,
-        window.log_view,
         window.clear_log_button,
     ]
     # The kill buttons sit first in each row but stay disabled until their poll
@@ -554,10 +553,10 @@ def test_tab_walks_every_control_in_screen_order_and_wraps(qtbot):
     assert QApplication.focusWidget() is reachable[-1]
 
 
-def test_process_rows_walk_between_the_service_cluster_and_the_log(qtbot, tmp_path):
+def test_process_rows_walk_between_add_service_and_add_process(qtbot, tmp_path):
     """With a tracked source present, its row buttons take their place in the
-    same screen order -- after everything under the services table, before Add
-    Process and the log -- rather than wherever creation order left them."""
+    same screen order -- after Add Service and the bulk buttons, before Add
+    Process and Clear -- rather than wherever creation order left them."""
     window, _, _ = make_window_with_process(qtbot, tmp_path, [_worker_instance(4812)])
     qtbot.waitUntil(
         lambda: window.process_panel.table.item(0, _PROCESS_STATUS_COL).text() == "Running",
@@ -570,14 +569,13 @@ def test_process_rows_walk_between_the_service_cluster_and_the_log(qtbot, tmp_pa
     process = window.process_panel
     expected = [
         *window.services_panel.row_action_buttons(),
+        window.services_panel.add_service_button,
         window.services_panel.stop_all_button,
         window.services_panel.start_all_button,
         window.services_panel.restart_all_button,
         window.services_panel.refresh_button,
-        window.services_panel.add_service_button,
         *process.row_action_buttons(),
         process.add_process_button,
-        window.log_view,
         window.clear_log_button,
     ]
     expected = [w for w in expected if w.isEnabled()]
@@ -590,8 +588,10 @@ def test_process_rows_walk_between_the_service_cluster_and_the_log(qtbot, tmp_pa
 
 
 def test_the_read_only_log_hands_tab_on_instead_of_eating_it(qtbot):
-    """The original dead end: the read-only log took a Tab stop and swallowed
-    every later one as an edit keystroke no read-only document can spend."""
+    """The log is deliberately not a stop of the walk -- a read-only document
+    takes focus but shows no clear selection, which reads as landing nowhere.
+    Clicked into anyway, it must still hand Tab onward rather than swallow it
+    as an edit keystroke no read-only document can spend."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
@@ -608,14 +608,84 @@ def test_the_read_only_log_hands_tab_on_instead_of_eating_it(qtbot):
     QApplication.processEvents()
 
     QTest.keyClick(window.log_view, Qt.Key_Tab)
-    assert QApplication.focusWidget() is window.clear_log_button
+    landed = QApplication.focusWidget()
+    assert landed is not None and landed is not window.log_view
 
-    # The ring runs both ways: back out of Clear into the log, and out of the
-    # log into the process panel's controls.
-    QTest.keyClick(window.clear_log_button, Qt.Key_Backtab)
-    assert QApplication.focusWidget() is window.log_view
-    QTest.keyClick(window.log_view, Qt.Key_Backtab)
+    # The explicit order runs on both sides of the skipped viewer: backwards
+    # out of Clear is Add Process, and out of Add Process the last useful
+    # button under the services table.
+    window.clear_log_button.setFocus()
+    QApplication.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_Backtab)
     assert QApplication.focusWidget() is window.process_panel.add_process_button
+
+    window.process_panel.add_process_button.setFocus()
+    QApplication.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_Backtab)
+    assert QApplication.focusWidget() is window.services_panel.refresh_button
+
+
+def test_esc_drops_the_selection_until_the_next_tab(qtbot):
+    """Esc steps out of keyboard navigation altogether: nothing stays selected,
+    and the next Tab starts the walk from the very first control."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    window.services_panel.stop_all_button.setFocus()
+    QApplication.processEvents()
+
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_Escape)
+    assert QApplication.focusWidget() is None
+
+    # With nothing focused, the key falls to the window itself -- and the walk
+    # starts from the top.
+    QTest.keyClick(window, Qt.Key_Tab)
+    first = [
+        w for w in (
+            *window.services_panel.row_action_buttons(),
+            window.services_panel.add_service_button,
+        )
+        if w.isEnabled()
+    ][0]
+    assert QApplication.focusWidget() is first
+
+
+def test_esc_still_cancels_an_open_rename_editor(qtbot):
+    """The Esc handler drops selection, but inside a line edit Esc means
+    "cancel this edit" and must keep doing exactly that."""
+    from PySide6.QtCore import QCoreApplication, QEvent, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QAbstractItemView, QApplication, QLineEdit
+
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    panel = window.services_panel
+    item = panel.table.item(0, 0)
+    panel.table.editItem(item)
+    QApplication.processEvents()
+    editor = panel.table.findChild(QLineEdit)
+    assert editor is not None
+
+    # Esc aimed at the open editor must reach it untouched -- the navigation
+    # handler only steps aside, and the delegate cancels the edit.
+    QTest.keyClick(editor, Qt.Key_Escape)
+    QApplication.processEvents()
+    # Closed editors die via deleteLater; reap them before looking.
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    assert panel.table.findChild(QLineEdit) is None
+    assert panel.table.state() != QAbstractItemView.State.EditingState
 
 
 def test_status_column_color_matches_status(qtbot):

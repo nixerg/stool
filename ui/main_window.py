@@ -6,8 +6,10 @@ ProcessPanel."""
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QHBoxLayout,
+    QLineEdit,
     QMainWindow,
     QPlainTextEdit,
     QPushButton,
@@ -39,6 +41,17 @@ _DEFAULT_SPLIT_RATIO = (3, 1)
 
 # Services get the larger share: the list is usually longer, and processes are a
 # readout rather than something you act on row by row.
+
+
+def _view_is_editing(widget: QWidget) -> bool:
+    """True when `widget` sits inside an item view that has an editor open --
+    an Esc there belongs to the rename, not to dropping the selection."""
+    parent = widget.parentWidget()
+    while parent is not None:
+        if isinstance(parent, QAbstractItemView):
+            return parent.state() == QAbstractItemView.State.EditingState
+        parent = parent.parentWidget()
+    return False
 _DEFAULT_TABLES_SPLIT_RATIO = (2, 1)
 
 # Space above and below the rule on the handle between the two tables. Qt lays
@@ -101,6 +114,9 @@ class MainWindow(QMainWindow):
         self._poll_pending = False
         self._workers: list = []  # keep strong refs so QThreads aren't GC'd mid-run
         self._poll_worker = None
+        # The keyboard walk's ordered stops; filled in by _refresh_tab_stops()
+        # at the end of _build_ui() and retaken whenever rows change.
+        self._tab_stops: list = []
 
         self._build_ui()
         # Tab and Backtab inside this window are rerouted through the window's
@@ -161,7 +177,7 @@ class MainWindow(QMainWindow):
         self.services_panel.progressed.connect(self._bump_epoch)
         # Adds and removals change which row buttons exist, so the Tab walk is
         # relaid alongside the re-poll they trigger.
-        self.services_panel.changed.connect(self._rebuild_tab_order)
+        self.services_panel.changed.connect(self._refresh_tab_stops)
 
         # The two tables split the top pane between them; the outer splitter
         # keeps meaning "tables above, log below", so main_window.splitter_sizes
@@ -224,59 +240,88 @@ class MainWindow(QMainWindow):
 
         # Every control exists now, so the traversal can be laid out in screen
         # order rather than the order Qt happened to build things in.
-        self._rebuild_tab_order()
+        self._refresh_tab_stops()
 
     def eventFilter(self, obj, event) -> bool:
-        """Reroute Tab and Backtab to the window's own traversal.
+        """Own Tab, Backtab and Esc for this window.
 
         Delivered the normal way -- to whatever holds focus -- Tab dies inside
         the item views: a press on a row button hands it to that button's
         focusNextPrevChild, and Qt's search from inside a view's cell widgets
-        comes back empty, so the walk stops however the chain is laid out. The
-        same traversal run at window level reaches every one of them (this is
-        also what makes the explicit order built by `_rebuild_tab_order` count:
-        the window-level walk follows those pairs). Only keys aimed inside this
-        window are taken; dialogs keep their native behaviour."""
+        comes back empty. So the walk is done here instead, stepping through
+        `_tab_stops` -- the enabled controls snapped in screen order by
+        `_refresh_tab_stops` -- which also sidesteps setTabOrder entirely:
+        Qt silently drops a pair whose second widget is disabled, and row
+        buttons recreated by a poll land at the end of Qt's own chain until
+        something re-splices them. Esc steps out of keyboard navigation
+        altogether by dropping focus -- except inside line edits, where Esc
+        still means "cancel this edit". Only keys aimed inside this window are
+        taken; dialogs keep their native behaviour."""
         if (
             event.type() == QEvent.Type.KeyPress
-            and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)
             and isinstance(obj, QWidget)
             and obj.window() is self
         ):
-            self.focusNextPrevChild(event.key() == Qt.Key.Key_Tab)
-            return True
+            key = event.key()
+            forward = key == Qt.Key.Key_Tab
+            if forward or key == Qt.Key.Key_Backtab:
+                stops = self._tab_stops
+                if stops:
+                    try:
+                        index = stops.index(QApplication.focusWidget())
+                    except ValueError:
+                        # Focus sits outside the walk (a clicked-in log view,
+                        # nothing at all): Tab enters at the top, Backtab at
+                        # the bottom.
+                        index = 0 if forward else len(stops) - 1
+                    else:
+                        # The ring wraps in both directions.
+                        index += 1 if forward else -1
+                        index %= len(stops)
+                    stops[index].setFocus()
+                    return True
+            if (
+                key == Qt.Key.Key_Escape
+                and not isinstance(obj, QLineEdit)
+                and not _view_is_editing(obj)
+            ):
+                focused = QApplication.focusWidget()
+                if focused is not None:
+                    # Nothing stays selected: navigation starts fresh from the
+                    # first control on the next Tab.
+                    focused.clearFocus()
+                return True
         return super().eventFilter(obj, event)
 
-    def _rebuild_tab_order(self) -> None:
-        """Lay the Tab traversal through every button in on-screen order.
+    def _refresh_tab_stops(self) -> None:
+        """Snapshot the enabled controls, in on-screen order, for the walk.
 
         Left to itself Qt follows widget creation order, which scatters the
-        stops -- the log pane is built between the tables' parts, so focus
-        wandered from Add Service into the log and back up into the process
-        rows. Rows also come and go as services are added and removed and as
-        polls fill the process table, so the chain is relaid from scratch each
-        time a panel reports a change or a poll lands: setting a few dozen
-        pairs costs nothing next to a wrong order."""
+        stops -- and its setTabOrder chain is hostile to a live table: pairs
+        into disabled buttons silently never take, and row widgets a poll
+        recreates land at the end of the chain until re-spliced. A plain list
+        sidesteps all of it; rows come and go as services are added and removed
+        and as polls fill the process table, so the snapshot is retaken each
+        time a panel reports a change or a poll lands. The log view is skipped
+        deliberately: a read-only document takes a focus stop but shows no
+        clear selection, which reads as the walk landing on nothing."""
         services = self.services_panel
         process = self.process_panel
-        order = [
-            *services.row_action_buttons(),
-            services.stop_all_button,
-            services.start_all_button,
-            services.restart_all_button,
-            services.refresh_button,
-            services.add_service_button,
-            *process.row_action_buttons(),
-            process.add_process_button,
-            self.log_view,
-            self.clear_log_button,
+        self._tab_stops = [
+            widget
+            for widget in (
+                *services.row_action_buttons(),
+                services.add_service_button,
+                services.stop_all_button,
+                services.start_all_button,
+                services.restart_all_button,
+                services.refresh_button,
+                *process.row_action_buttons(),
+                process.add_process_button,
+                self.clear_log_button,
+            )
+            if widget.isEnabled()
         ]
-        for current, following in zip(order, order[1:]):
-            self.setTabOrder(current, following)
-        if order:
-            # A closed ring: Tab on Clear comes back to the first service row,
-            # which is where the walk started.
-            self.setTabOrder(order[-1], order[0])
 
     def _build_process_pane(self) -> ProcessPanel:
         self.process_panel = ProcessPanel(
@@ -289,7 +334,7 @@ class MainWindow(QMainWindow):
         # and all of them make a poll still in flight stale.
         self.process_panel.changed.connect(self._on_services_changed)
         # Same reason as the services panel: its row buttons come and go.
-        self.process_panel.changed.connect(self._rebuild_tab_order)
+        self.process_panel.changed.connect(self._refresh_tab_stops)
         return self.process_panel
 
     def _restore_splitter_sizes(self, sizes: list[int] | None) -> None:
@@ -381,7 +426,7 @@ class MainWindow(QMainWindow):
 
         # Rows appeared, grew or shrank with the readings -- the walk through
         # their buttons follows.
-        self._rebuild_tab_order()
+        self._refresh_tab_stops()
 
     # -- closing --
 

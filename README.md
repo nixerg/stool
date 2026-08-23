@@ -234,16 +234,19 @@ is how you fill it again.
 ## Getting around with the keyboard
 
 Tab walks every button in the order it sits on screen: down each service row
-(kill, stop, start, restart, remove), then Stop All, Start All, Restart All,
-Refresh and Add Service, then down the process rows the same way, Add Process,
-the log, and Clear — and back to the first service row. Shift+Tab runs the same
+(kill, stop, start, restart, remove), then Add Service, then Stop All, Start
+All, Restart All and Refresh, then down the process rows the same way, Add
+Process, and Clear — and back to the first service row. Shift+Tab runs the same
 ring backwards. The walk follows the screen rather than the order widgets were
-built in, and it is relaid as services and processes come and go, so a row
+built in, and it is retaken as services and processes come and go, so a row
 added later takes its natural place in it. Buttons that are disabled — a kill
 with no PID, Start All over an all-running list — are stepped over rather than
-stopping the walk. The log view is read-only, so Tab leaves it instead of
-being eaten as an edit keystroke; the groups' unfold toggle in the process
-table is the one pointer-only control.
+stopping the walk. The log view is read-only, so it is not a stop of the walk:
+a document that shows no clear selection would read as landing on nothing;
+clicked into anyway, Tab still moves on instead of being eaten. Esc drops the
+selection entirely, and the next Tab starts from the top again — Esc inside an
+open rename box still cancels the rename as usual. The groups' unfold toggle in
+the process table remains the one pointer-only control.
 
 ## Watching processes
 
