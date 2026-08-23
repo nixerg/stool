@@ -44,6 +44,7 @@ from ui.tables import (
     row_icon_button,
     section_heading,
     set_item_text_silently,
+    two_sided_header,
 )
 from worker import ActionWorker
 
@@ -111,6 +112,8 @@ class ProcessPanel(QWidget):
 
     def _build_ui(self) -> None:
         self.table = QTableWidget(0, 5)
+        # Left-border resizing, same as the services table.
+        two_sided_header(self.table)
         self.table.setHorizontalHeaderLabels(["Name", "PID", "Status", "Actions", ""])
         # Both button columns size themselves to their contents: they hold no
         # text to reveal, and dragging one narrow would only clip the buttons.

@@ -187,3 +187,114 @@ def test_a_section_heading_carries_its_text_and_a_findable_name(qtbot):
     assert heading.text() == "Services"
     assert heading.objectName() == "section_heading"
     assert "font-weight" in heading.styleSheet()
+
+
+# -- two-sided column resizing -------------------------------------------------
+#
+# The elastic column sits at the far left and absorbs every width change, so a
+# section dragged by its right border slides: its left border drifts with the
+# mouse. The two-sided header adds the other gesture -- grab a few pixels
+# inside a section's LEFT border and that border tracks the mouse while the
+# right one holds still.
+
+def make_two_sided_table(qtbot):
+    """A three-column table shaped like the real ones: elastic name first, two
+    draggable columns after it."""
+    from ui.tables import make_columns_resizable, two_sided_header
+
+    table = QTableWidget(1, 3)
+    two_sided_header(table)
+    qtbot.addWidget(table)
+    table.show()
+    resize_table(table, 600)
+    make_columns_resizable(table, elastic_column=0, widths={1: 160, 2: 60})
+    QApplication.processEvents()
+    return table
+
+
+def drag_from(header, x, delta):
+    """Press at x on the header, drag by delta pixels, release.
+
+    Sent to the header's viewport -- that is where a real click lands, and the
+    scroll-area machinery routes it back to the header's own handlers."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    target = header.viewport()
+    y = header.rect().center().y()
+    QTest.mousePress(target, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
+    QTest.mouseMove(target, QPoint(x + delta, y))
+    QTest.mouseRelease(target, Qt.MouseButton.LeftButton, pos=QPoint(x + delta, y))
+
+
+def test_dragging_a_left_border_widens_the_column_with_its_right_edge_fixed(qtbot):
+    """The whole point of the second gesture: whatever the left border does,
+    the right one holds still, so the column resizes without sliding."""
+    table = make_two_sided_table(qtbot)
+    header = table.horizontalHeader()
+    right_edge_before = header.sectionViewportPosition(1) + header.sectionSize(1)
+
+    drag_from(header, header.sectionViewportPosition(1) + 2, -30)
+
+    assert header.sectionSize(1) == 190
+    assert header.sectionViewportPosition(1) + header.sectionSize(1) == right_edge_before
+
+
+def test_narrowing_from_the_left_border_hands_the_width_to_the_elastic_column(qtbot):
+    """The freed width has to go somewhere; the elastic column on the far left
+    is what takes it, which is what keeps the right border anchored."""
+    table = make_two_sided_table(qtbot)
+    header = table.horizontalHeader()
+    stretch_before = header.sectionSize(0)
+    right_edge_before = header.sectionViewportPosition(1) + header.sectionSize(1)
+
+    drag_from(header, header.sectionViewportPosition(1) + 2, 25)
+
+    assert header.sectionSize(1) == 135
+    assert header.sectionSize(0) == stretch_before + 25
+    assert header.sectionViewportPosition(1) + header.sectionSize(1) == right_edge_before
+
+
+def test_a_shared_boundary_resizes_whichever_column_the_press_lands_inside(qtbot):
+    """Two resizable columns meet in the middle of the line: the left column's
+    side keeps the classic drag, the right column's side drags that column in
+    place. Neither side may go dead."""
+    table = make_two_sided_table(qtbot)
+    header = table.horizontalHeader()
+    boundary = header.sectionViewportPosition(2)
+
+    # Just inside column 2: its left border, anchored at its right edge.
+    drag_from(header, boundary + 2, 10)
+    assert header.sectionSize(2) == 50
+    assert header.sectionSize(1) == 160
+
+    # Just inside column 1: Qt's classic right-border grip, left to it. The
+    # first drag moved everything to its left, so the boundary is read again.
+    boundary = header.sectionViewportPosition(2)
+    drag_from(header, boundary - 2, 20)
+    assert header._left_drag is None, "the classic gesture must stay Qt's own"
+    assert header.sectionSize(1) != 160
+    assert header.sectionSize(2) == 50
+
+
+def test_a_button_column_is_not_resizable_from_its_left_border(qtbot):
+    """ResizeToContents columns hold no text to reveal; a grip there would only
+    offer a way to clip the buttons."""
+    from ui.tables import make_columns_resizable, two_sided_header
+
+    table = QTableWidget(1, 3)
+    two_sided_header(table)
+    qtbot.addWidget(table)
+    table.show()
+    resize_table(table, 600)
+    header = table.horizontalHeader()
+    header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+    make_columns_resizable(table, elastic_column=0, widths={1: 160})
+    QApplication.processEvents()
+    before = (header.sectionSize(0), header.sectionSize(1), header.sectionSize(2))
+
+    assert header._left_border_hit(header.sectionViewportPosition(2) + 6) is None
+    drag_from(header, header.sectionViewportPosition(2) + 6, 20)
+
+    after = (header.sectionSize(0), header.sectionSize(1), header.sectionSize(2))
+    assert after == before
