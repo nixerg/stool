@@ -21,7 +21,7 @@ from controller import ServiceController
 from logger import QtLogEmitter
 from ui.process_panel import ProcessPanel
 from ui.services_panel import ServicesPanel
-from ui.tables import _shifted
+from ui.tables import _shifted, section_heading
 from ui.tray_icon import ServicesTrayIcon
 from worker import PollResult, PollWorker
 
@@ -174,15 +174,24 @@ class MainWindow(QMainWindow):
 
         # Mirrors the table pane: the buttons that act on a pane live in it, so
         # they move with it when the split is dragged.
+        # The heading gives the log the same "this gap separates groups" reading
+        # the two tables get from theirs -- without it the pane reads as the
+        # bottom half of the process list.
         log_pane = QWidget()
         log_layout = QVBoxLayout(log_pane)
         log_layout.setContentsMargins(0, 0, 0, 0)
+        log_layout.addWidget(section_heading("Log"))
         log_layout.addWidget(self.log_view)
         log_layout.addLayout(log_row)
 
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         self.splitter.addWidget(table_pane)
         self.splitter.addWidget(log_pane)
+        # Same drawn rule between the panes as inside them: one visual language
+        # for "these are separate sections". Width alone is empty space -- the
+        # stylesheet is what paints the line.
+        self.splitter.setHandleWidth(_TABLES_RULE_GAP)
+        self.splitter.setStyleSheet(_splitter_style(self.palette()))
         # Neither pane may be dragged shut: a collapsed pane looks like a bug and
         # leaves no handle-adjacent area to drag it back open.
         self.splitter.setChildrenCollapsible(False)

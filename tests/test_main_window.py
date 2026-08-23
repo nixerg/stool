@@ -2713,6 +2713,24 @@ def test_the_handle_between_the_tables_is_wide_enough_to_carry_a_rule(qtbot, tmp
     assert "QSplitter::handle:vertical" in window.tables_splitter.styleSheet()
 
 
+def test_the_log_pane_is_separated_and_captioned_like_the_tables(qtbot, tmp_path):
+    """The gap above the log must read as a boundary between sections, not as
+    the bottom half of the process list -- so it gets the same rule and its own
+    caption, not just empty space."""
+    from ui.main_window import _TABLES_RULE_GAP
+
+    window, _, _ = make_window_with_process(qtbot, tmp_path, [])
+
+    assert window.splitter.handleWidth() == _TABLES_RULE_GAP
+    # Width is empty space; the stylesheet paints the actual line.
+    assert "QSplitter::handle:vertical" in window.splitter.styleSheet()
+    log_layout = window.splitter.widget(1).layout()
+    heading = log_layout.itemAt(0).widget()
+    assert heading.text() == "Log"
+    # The same caption widget the tables use, weight and all.
+    assert heading.objectName() == "section_heading"
+
+
 def test_the_rule_is_a_colour_the_theme_can_see(qtbot, tmp_path):
     """Pinned greys are the failure mode here: the same line that separates the
     tables in a light theme is invisible in a dark one."""
