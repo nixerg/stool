@@ -40,6 +40,7 @@ _FILES = {
     "kill": "close.png",
     "dismiss": "close.png",
     "remove": "trash.png",
+    "folder": "folder.png",
 }
 
 

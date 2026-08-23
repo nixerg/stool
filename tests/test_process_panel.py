@@ -53,7 +53,7 @@ def _dispose_panels(_qapp):
     _PANELS.clear()
 
 
-_NAME_COL, _PID_COL, _STATUS_COL, _REMOVE_COL = 0, 1, 2, 3
+_NAME_COL, _PID_COL, _STATUS_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1, 2, 3, 4
 
 WORKER = "C:\\Sim\\bin\\worker.exe"
 TRACER = "C:\\Sim\\bin\\tracer.exe"
@@ -111,6 +111,11 @@ def trash_visible(panel, row):
     return widget.findChild(QPushButton, "remove_button").isVisible()
 
 
+def reveal_visible(panel, row):
+    widget = panel.table.cellWidget(row, _ACTIONS_COL)
+    return widget.findChild(QPushButton, "reveal_button").isVisible()
+
+
 def test_a_tracked_source_with_nothing_running_shows_one_placeholder(tmp_path):
     panel = make_panel(tmp_path)
 
@@ -147,6 +152,65 @@ def test_only_the_first_row_of_a_group_carries_the_trash_button(tmp_path):
 
     assert trash_visible(panel, 0) is True
     assert trash_visible(panel, 1) is False
+
+
+def test_only_the_first_row_of_a_group_carries_the_reveal_button(tmp_path):
+    """The button opens the source's folder, so it is a source-level control --
+    one set of them per group is what keeps a group reading as one thing."""
+    panel = make_panel(tmp_path)
+
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+
+    assert reveal_visible(panel, 0) is True
+    assert reveal_visible(panel, 1) is False
+
+
+def test_the_actions_column_sizes_itself_to_its_buttons(tmp_path):
+    """Like the trash column: it holds no text to reveal, and being draggable
+    would only let it be dragged narrow enough to clip its button."""
+    from PySide6.QtWidgets import QHeaderView
+
+    panel = make_panel(tmp_path)
+
+    header = panel.table.horizontalHeader()
+    assert panel.table.horizontalHeaderItem(_ACTIONS_COL).text() == "Actions"
+    assert header.sectionResizeMode(_ACTIONS_COL) == QHeaderView.ResizeMode.ResizeToContents
+
+
+def test_the_reveal_button_opens_the_configured_source_location(tmp_path, monkeypatch):
+    """The folder belongs to the configured source, not to any running row: a
+    placeholder row opens it just as a running one does."""
+    exe = tmp_path / "worker.exe"
+    # The file has to exist -- a missing path is refused with a dialog instead.
+    exe.write_bytes(b"MZ")
+    # Configured spelled with forward slashes on purpose: Explorer's /select
+    # needs backslashes, and the panel is what has to normalise that.
+    panel = make_panel(
+        tmp_path,
+        processes=[ProcessConfig(path=str(exe).replace("\\", "/"), display_name="Sim Worker")],
+    )
+    opened = []
+    monkeypatch.setattr("ui.process_panel.reveal_in_explorer", lambda p: opened.append(p))
+
+    panel.table.cellWidget(0, _ACTIONS_COL).findChild(QPushButton, "reveal_button").click()
+
+    assert opened == [os.path.normpath(str(exe))]
+
+
+def test_a_source_missing_from_disk_is_refused_with_a_message(tmp_path, monkeypatch):
+    """Explorer handed a missing path opens wherever it likes last -- which reads
+    as the button having done nothing. Saying the file is gone does not."""
+    gone = tmp_path / "no_such_dir" / "missing.exe"
+    panel = make_panel(tmp_path, processes=[ProcessConfig(path=str(gone), display_name="Ghost")])
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a))
+    opened = []
+    monkeypatch.setattr("ui.process_panel.reveal_in_explorer", lambda p: opened.append(p))
+
+    panel.table.cellWidget(0, _ACTIONS_COL).findChild(QPushButton, "reveal_button").click()
+
+    assert opened == []
+    assert len(warned) == 1
 
 
 def test_one_of_two_exiting_removes_only_that_row(tmp_path):

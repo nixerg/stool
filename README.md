@@ -237,9 +237,9 @@ instance exiting removes its row, the last one exiting leaves the placeholder,
 and a new instance takes the placeholder's place.
 
 Only the group's first row carries the source-level things — the name, the trash
-button, and the double-click rename. The rows below it show a blank name, which
-is what makes the grouping readable without a separator, and their PID and kill
-button are their own.
+button, the folder button, and the double-click rename. The rows below it show a
+blank name, which is what makes the grouping readable without a separator, and
+their PID and kill button are their own.
 
 The two tables are captioned **Services** and **Processes**, and the divider you
 drag between them carries a rule. Both are there for the same reason: the two
@@ -250,6 +250,12 @@ Renaming works as it does for services: double-click the name, and the new label
 is written back to the config as `display_name`. It changes nothing about which
 executable is watched. The trash button removes the source from the list after a
 confirmation, and leaves every running instance of it running.
+
+The folder button in the **Actions** column opens the executable's folder in
+Explorer with the file selected — whether or not anything from it is running,
+since the folder belongs to the configured path, not to a process. If the file
+is no longer on disk, the app says so rather than letting Explorer open
+wherever it likes.
 
 ## Adding processes from the app
 

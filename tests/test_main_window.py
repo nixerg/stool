@@ -1010,6 +1010,24 @@ def test_saved_widths_for_unknown_columns_are_ignored(qtbot):
     assert window.services_panel.table.horizontalHeader().sectionSize(_SERVICE_STATUS_COL) == 110
 
 
+def test_process_columns_start_as_wide_as_the_service_ones(qtbot):
+    """The two tables sit one above the other; columns that start at different
+    widths step sideways past each other and read as misalignment."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    services_header = window.services_panel.table.horizontalHeader()
+    process_header = window.process_panel.table.horizontalHeader()
+
+    assert process_header.sectionSize(_PROCESS_STATUS_COL) == (
+        services_header.sectionSize(_SERVICE_STATUS_COL)
+    )
+    # PID is column 1 in both tables and both start it from the same shared
+    # formula; pinned so it stays that way.
+    assert process_header.sectionSize(1) == services_header.sectionSize(1)
+
+
 def test_unchanged_column_widths_do_not_mark_the_layout_changed(qtbot):
     """Closing without touching anything must not rewrite the config -- the same
     courtesy the splitters and the window size get."""

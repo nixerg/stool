@@ -36,6 +36,7 @@ from ui.add_service_dialog import AddServiceDialog
 from ui.tables import (
     CONTROL_TABLE_STYLE,
     ROW_BUTTON_GAP,
+    STATUS_COLUMN_WIDTH,
     elide_instead_of_wrapping,
     interactive_column_widths,
     make_columns_resizable,
@@ -72,10 +73,6 @@ _NAME_COL, _PID_COL, _STATUS_COL, _STARTUP_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1
 # This panel's name in the saved column widths, which key a width by table and
 # heading -- "services.Status" -- so both tables can share one config dict.
 TABLE_NAME = "services"
-
-# Start width for Status. Wide enough for "Killed, waiting", and draggable after
-# that.
-_STATUS_COLUMN_WIDTH = 110
 
 # Start width for Startup. Only ever holds "Automatic", "Manual" or "Disabled".
 _STARTUP_COLUMN_WIDTH = 90
@@ -191,7 +188,7 @@ class ServicesPanel(QWidget):
             elastic_column=_NAME_COL,
             widths={
                 _PID_COL: pid_column_width(self.table),
-                _STATUS_COL: _STATUS_COLUMN_WIDTH,
+                _STATUS_COL: STATUS_COLUMN_WIDTH,
                 _STARTUP_COL: _STARTUP_COLUMN_WIDTH,
             },
         )

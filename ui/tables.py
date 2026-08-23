@@ -51,6 +51,13 @@ QTableWidget::item:hover {
 }
 """
 
+# Start width for the Status column of both control tables. Sized for the
+# services table's "Killed, waiting", the longest status either ever holds --
+# the process table only says Running or Not exist, but the two tables sit one
+# above the other, and columns that step sideways past each other read as a
+# mistake. Draggable after that.
+STATUS_COLUMN_WIDTH = 110
+
 
 def section_heading(text: str) -> QLabel:
     """A caption naming the table under it.

@@ -5,6 +5,8 @@ rendering and (from Task 8) its dialog and config writes; the window hands it
 poll results and listens for `changed`."""
 
 import logging
+import os
+import subprocess
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
@@ -33,6 +35,7 @@ from process_manager import ProcessInfo, ProcessStatus, normalized_path
 from ui.add_process_dialog import AddProcessDialog
 from ui.tables import (
     ROW_BUTTON_GAP,
+    STATUS_COLUMN_WIDTH,
     elide_instead_of_wrapping,
     interactive_column_widths,
     make_columns_resizable,
@@ -44,14 +47,11 @@ from ui.tables import (
 )
 from worker import ActionWorker
 
-_NAME_COL, _PID_COL, _STATUS_COL, _REMOVE_COL = 0, 1, 2, 3
+_NAME_COL, _PID_COL, _STATUS_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1, 2, 3, 4
 
 # This panel's name in the saved column widths, which key a width by table and
 # heading -- "processes.Status" -- so both tables can share one config dict.
 TABLE_NAME = "processes"
-
-# Start width for Status. Only ever holds "Running" or "Not exist".
-_STATUS_COLUMN_WIDTH = 90
 
 _STATUS_COLORS = {
     ProcessStatus.RUNNING: QColor("green"),
@@ -61,9 +61,22 @@ _STATUS_COLORS = {
 }
 
 _KILL_TOOLTIP = "Kill this process"
+_REVEAL_TOOLTIP = "Open this executable's folder in Explorer"
 
 # A row is identified by its source and the PID in it; None is the placeholder.
 RowKey = tuple[str, Optional[int]]
+
+
+def reveal_in_explorer(path: str) -> None:
+    """Show `path` selected in a Windows Explorer window.
+
+    /select wants one argument with the comma and no space, and a path spelled
+    with backslashes -- a forward-slashed spelling opens something else entirely
+    -- so the configured spelling is normalised first. Popen rather than run():
+    explorer returns before any window exists (and reports odd exit codes even
+    when it succeeds), and blocking the UI thread on it would only stall the
+    table."""
+    subprocess.Popen(["explorer", f"/select,{os.path.normpath(path)}"])
 
 
 class ProcessPanel(QWidget):
@@ -101,11 +114,14 @@ class ProcessPanel(QWidget):
     # -- construction --
 
     def _build_ui(self) -> None:
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Name", "PID", "Status", ""])
-        self.table.horizontalHeader().setSectionResizeMode(
-            _REMOVE_COL, QHeaderView.ResizeMode.ResizeToContents
-        )
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Name", "PID", "Status", "Actions", ""])
+        # Both button columns size themselves to their contents: they hold no
+        # text to reveal, and dragging one narrow would only clip the buttons.
+        for column in (_ACTIONS_COL, _REMOVE_COL):
+            self.table.horizontalHeader().setSectionResizeMode(
+                column, QHeaderView.ResizeMode.ResizeToContents
+            )
         # Name takes what the others leave, and both text columns are draggable.
         # The PID cells hold widgets, and ResizeToContents measures items only, so
         # that column gets an explicit width rather than shrinking onto the word
@@ -114,7 +130,7 @@ class ProcessPanel(QWidget):
         make_columns_resizable(
             self.table,
             elastic_column=_NAME_COL,
-            widths={_PID_COL: pid_column_width(self.table), _STATUS_COL: _STATUS_COLUMN_WIDTH},
+            widths={_PID_COL: pid_column_width(self.table), _STATUS_COL: STATUS_COLUMN_WIDTH},
         )
         self.table.horizontalHeader().setHighlightSections(False)
         self.table.verticalHeader().setVisible(False)
@@ -226,6 +242,16 @@ class ProcessPanel(QWidget):
         pid_layout.addWidget(kill_button)
         self.table.setCellWidget(row, _PID_COL, pid_widget)
 
+        actions_widget = QWidget()
+        actions_layout = QHBoxLayout(actions_widget)
+        actions_layout.setContentsMargins(ROW_BUTTON_GAP, 0, ROW_BUTTON_GAP, 0)
+        reveal_button = row_icon_button(self, "reveal_button", "folder", _REVEAL_TOOLTIP)
+        # Carries the configured path rather than the row's key: the folder is
+        # the source's, whichever instance -- or placeholder -- sits on the row.
+        reveal_button.clicked.connect(lambda _, p=source_path: self._on_reveal_clicked(p))
+        actions_layout.addWidget(reveal_button)
+        self.table.setCellWidget(row, _ACTIONS_COL, actions_widget)
+
         remove_widget = QWidget()
         remove_layout = QHBoxLayout(remove_widget)
         remove_layout.setContentsMargins(ROW_BUTTON_GAP, 0, ROW_BUTTON_GAP, 0)
@@ -281,7 +307,11 @@ class ProcessPanel(QWidget):
         kill_button.setEnabled(pid is not None and pid not in self._busy_pids)
 
         # Hidden rather than absent on continuation rows, so a row that becomes
-        # its group's first does not need its widgets rebuilt.
+        # its group's first does not need its widgets rebuilt. The reveal button
+        # hides with the trash: both act on the source, and one set of source
+        # controls per group is what makes the grouping legible.
+        actions_widget = self.table.cellWidget(row, _ACTIONS_COL)
+        actions_widget.findChild(QPushButton, "reveal_button").setVisible(first)
         remove_button = self.table.cellWidget(row, _REMOVE_COL).findChild(
             QPushButton, "remove_button"
         )
@@ -390,6 +420,35 @@ class ProcessPanel(QWidget):
             )
 
         self.changed.emit()
+
+    def _on_reveal_clicked(self, source_path: str) -> None:
+        """Open the folder holding this source's executable, file selected.
+
+        Works whether or not an instance is running: the folder is the source's,
+        not the process'. A path that has stopped existing is said so -- handing
+        Explorer a missing path makes it open wherever it likes, which reads as
+        the button having done nothing."""
+        proc = self._config_for(source_path)
+        if proc is None:
+            return
+
+        path = os.path.normpath(proc.path)
+        if not os.path.exists(path):
+            QMessageBox.warning(
+                self,
+                "Folder Not Found",
+                f"'{proc.display_name}' is not on disk at\n{path}\n\n"
+                "It may have been moved, renamed, or deleted.",
+            )
+            return
+
+        try:
+            reveal_in_explorer(path)
+        except OSError as exc:
+            # Mirrors the config-save warnings: the click happened, so say what
+            # failed instead of leaving a button that appears to do nothing.
+            self._logger.warning(f"{proc.display_name}: could not open {path}: {exc}")
+            QMessageBox.warning(self, "Could Not Open Folder", f"Could not open {path}: {exc}")
 
     def _on_kill_clicked(self, key: RowKey) -> None:
         source_path, pid = key
