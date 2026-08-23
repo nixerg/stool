@@ -115,8 +115,8 @@ def make_columns_resizable(table, elastic_column: int, widths: dict) -> None:
         header.resizeSection(column, width)
 
 
-def interactive_column_widths(table_name: str, table) -> dict[str, int]:
-    """The widths worth remembering, keyed "<table_name>.<heading text>".
+def interactive_column_widths(table) -> dict[str, int]:
+    """The widths worth remembering, keyed by heading text.
 
     Only Interactive sections are collected. The stretched name column refills
     with whatever the others leave, and the button columns size themselves to
@@ -130,12 +130,13 @@ def interactive_column_widths(table_name: str, table) -> dict[str, int]:
     for column in range(table.columnCount()):
         if header.sectionResizeMode(column) != QHeaderView.ResizeMode.Interactive:
             continue
-        key = f"{table_name}.{header.model().headerData(column, Qt.Orientation.Horizontal)}"
-        widths[key] = header.sectionSize(column)
+        widths[header.model().headerData(column, Qt.Orientation.Horizontal)] = (
+            header.sectionSize(column)
+        )
     return widths
 
 
-def restore_column_widths(table_name: str, table, saved: dict[str, int]) -> None:
+def restore_column_widths(table, saved: dict[str, int]) -> None:
     """Put saved widths back on the draggable columns.
 
     Entries naming no column this table has -- a heading renamed or dropped
@@ -145,9 +146,9 @@ def restore_column_widths(table_name: str, table, saved: dict[str, int]) -> None
     for column in range(table.columnCount()):
         if header.sectionResizeMode(column) != QHeaderView.ResizeMode.Interactive:
             continue
-        key = f"{table_name}.{header.model().headerData(column, Qt.Orientation.Horizontal)}"
-        if key in saved:
-            table.setColumnWidth(column, saved[key])
+        heading = header.model().headerData(column, Qt.Orientation.Horizontal)
+        if heading in saved:
+            table.setColumnWidth(column, saved[heading])
 
 
 def elide_instead_of_wrapping(table) -> None:

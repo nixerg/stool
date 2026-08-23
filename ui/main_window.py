@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config import MIN_WINDOW_DIMENSION, AppConfig, update_config_section
+from config import MIN_WINDOW_DIMENSION, AppConfig, update_config_sections
 from controller import ServiceController
 from logger import QtLogEmitter
 from ui.process_panel import ProcessPanel
@@ -105,9 +105,16 @@ class MainWindow(QMainWindow):
 
         self._restore_splitter_sizes(app_config.main_window.splitter_sizes)
         self._restore_tables_splitter_sizes(app_config.main_window.tables_splitter_sizes)
-        # After the panels are built (their headers carry the resize modes the
-        # restore filters on), before showing.
-        self._restore_column_widths(app_config.main_window.column_widths)
+        # Each table's widths live in their own config section. Applied after the
+        # panels are built (their headers carry the resize modes the restore
+        # filters on), before showing; entries naming no known column are
+        # dropped by the panel.
+        for panel, table_config in (
+            (self.services_panel, app_config.services_table),
+            (self.process_panel, app_config.processes_table),
+        ):
+            if table_config.column_widths is not None:
+                panel.restore_column_widths(table_config.column_widths)
         # Applied after the sizes: width/height are the geometry a restored
         # window comes back at, and maximizing keeps them for un-maximizing.
         if app_config.main_window.maximized:
@@ -232,13 +239,6 @@ class MainWindow(QMainWindow):
         top = total * _DEFAULT_TABLES_SPLIT_RATIO[0] // sum(_DEFAULT_TABLES_SPLIT_RATIO)
         self.tables_splitter.setSizes([top, total - top])
 
-    def _restore_column_widths(self, widths: dict[str, int] | None) -> None:
-        # Each panel picks out the entries keyed for its own table; anything
-        # left over names no column this build has and is dropped there.
-        if widths is not None:
-            self.services_panel.restore_column_widths(widths)
-            self.process_panel.restore_column_widths(widths)
-
     # -- polling --
 
     def _append_log(self, line: str) -> None:
@@ -312,60 +312,66 @@ class MainWindow(QMainWindow):
 
     # -- closing --
 
-    def _changed_layout_fields(self) -> dict:
-        """The window and pane sizes worth writing back, skipping any that would
-        make the config unloadable or that the user never changed.
+    def _changed_layout_fields(self) -> dict[str, dict]:
+        """The window, pane and column sizes worth writing back, grouped by the
+        config section each lives in -- skipping any that would make the config
+        unloadable or that the user never changed.
 
-        Keys are relative to the `main_window` section, which is where they live."""
+        The tables' widths live in sections of their own (services_table,
+        processes_table); everything here otherwise belongs to main_window."""
         saved = self._app_config.main_window
-        fields = {}
+        main_window = {}
+        sections = {}
 
         sizes = list(self.splitter.sizes())
         # A window closed before it was ever laid out reports zero-height panes.
         # Persisting that would write a config the app then refuses to load.
         if len(sizes) == 2 and all(size > 0 for size in sizes):
             if sizes != saved.splitter_sizes:
-                fields["splitter_sizes"] = sizes
+                main_window["splitter_sizes"] = sizes
 
         tables_sizes = list(self.tables_splitter.sizes())
         # A window closed before it was ever laid out reports zero-height panes;
         # persisting that would write a config the app then refuses to load.
         if len(tables_sizes) == 2 and all(size > 0 for size in tables_sizes):
             if tables_sizes != saved.tables_splitter_sizes:
-                fields["tables_splitter_sizes"] = tables_sizes
+                main_window["tables_splitter_sizes"] = tables_sizes
 
-        widths = {
-            **self.services_panel.saved_column_widths(),
-            **self.process_panel.saved_column_widths(),
-        }
-        if widths != saved.column_widths:
-            fields["column_widths"] = widths
+        for panel, table_config, section in (
+            (self.services_panel, self._app_config.services_table, "services_table"),
+            (self.process_panel, self._app_config.processes_table, "processes_table"),
+        ):
+            widths = panel.saved_column_widths()
+            if widths != table_config.column_widths:
+                sections[section] = {"column_widths": widths}
 
         # A maximized window would otherwise save the size of the screen, and
         # reopen filling it without being maximized.
         size = self.normalGeometry().size() if self.isMaximized() or self.isFullScreen() else self.size()
         if size.width() >= MIN_WINDOW_DIMENSION and size.height() >= MIN_WINDOW_DIMENSION:
             if size.width() != saved.width:
-                fields["width"] = size.width()
+                main_window["width"] = size.width()
             if size.height() != saved.height:
-                fields["height"] = size.height()
+                main_window["height"] = size.height()
 
         # Maximized is saved alongside the size to restore to: without it the
         # window would reopen merely large, at a size nothing chose.
         maximized = self.isMaximized()
         if maximized != saved.maximized:
-            fields["maximized"] = maximized
+            main_window["maximized"] = maximized
 
-        return fields
+        if main_window:
+            sections["main_window"] = main_window
+        return sections
 
     def _save_window_layout(self) -> None:
         # Rewriting the config reformats it, so don't touch the file at all when
-        # nothing moved, and write everything that did move in one go.
-        fields = self._changed_layout_fields()
-        if not fields:
+        # nothing moved, and write every section that moved in one go.
+        sections = self._changed_layout_fields()
+        if not sections:
             return
         try:
-            update_config_section(self._config_path, "main_window", fields)
+            update_config_sections(self._config_path, sections)
         except Exception as exc:
             # The user is on their way out; a dialog here would be in the way, and
             # losing a pane position is not worth blocking the close for -- nor is

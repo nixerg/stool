@@ -119,12 +119,16 @@ window size, and nothing is written at all if you did not resize anything.
 the heights of the services table and the processes table. Optional, written
 back on close like the others, and deleted to return to the default split.
 
-`column_widths` remembers how wide you dragged the table columns, keyed by
-table and column heading (`"services.Status"`, `"processes.PID"`). Written
-back on close like the other layout keys; delete it to go back to the default
-widths. Columns that size themselves — the stretching name column and the
-button columns — are not remembered, and entries naming a column the app does
-not have are ignored.
+### `services_table` / `processes_table`
+
+Optional, as is every key in them — one section per table, holding what the
+app writes back for that table on close.
+
+`column_widths` remembers how wide you dragged the table's columns, keyed by
+column heading (`"Status"`, `"PID"`). Written back when you close the window;
+delete it to go back to the default widths. Columns that size themselves — the
+stretching name column and the button columns — are not remembered, and an
+entry naming a column the table does not have is ignored.
 
 ### `add_service_window`
 

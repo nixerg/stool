@@ -70,10 +70,6 @@ _STATUS_COLORS = {
 
 _NAME_COL, _PID_COL, _STATUS_COL, _STARTUP_COL, _ACTIONS_COL, _REMOVE_COL = 0, 1, 2, 3, 4, 5
 
-# This panel's name in the saved column widths, which key a width by table and
-# heading -- "services.Status" -- so both tables can share one config dict.
-TABLE_NAME = "services"
-
 # Start width for Startup. Only ever holds "Automatic", "Manual" or "Disabled".
 _STARTUP_COLUMN_WIDTH = 90
 
@@ -256,12 +252,13 @@ class ServicesPanel(QWidget):
                 worker.wait(timeout_ms)
 
     def saved_column_widths(self) -> dict[str, int]:
-        """This table's draggable column widths, for the window to persist."""
-        return interactive_column_widths(TABLE_NAME, self.table)
+        """This table's draggable column widths, for the window to persist into
+        this table's own config section."""
+        return interactive_column_widths(self.table)
 
     def restore_column_widths(self, saved: dict[str, int]) -> None:
         """Put widths saved by a previous session back on the draggable columns."""
-        restore_column_widths(TABLE_NAME, self.table, saved)
+        restore_column_widths(self.table, saved)
 
     def _update_refresh_age(self) -> None:
         if self._last_refresh is None:

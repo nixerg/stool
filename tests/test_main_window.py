@@ -954,8 +954,8 @@ def test_resized_columns_keep_their_width_across_a_close_and_reopen(qtbot, tmp_p
     window.close()
 
     saved = json.loads(open(config_path, encoding="utf-8").read())
-    assert saved["main_window"]["column_widths"]["services.Status"] == 233
-    assert saved["main_window"]["column_widths"]["processes.Status"] == 171
+    assert saved["services_table"]["column_widths"]["Status"] == 233
+    assert saved["processes_table"]["column_widths"]["Status"] == 171
 
     restored = MainWindow(load_config(config_path), StubController(), QtLogEmitter(), config_path)
     qtbot.addWidget(restored)
@@ -981,10 +981,8 @@ def test_only_draggable_columns_have_their_widths_saved(qtbot, tmp_path):
     window.close()
 
     saved = json.loads(open(config_path, encoding="utf-8").read())
-    assert set(saved["main_window"]["column_widths"]) == {
-        "services.PID", "services.Status", "services.Startup",
-        "processes.PID", "processes.Status",
-    }
+    assert set(saved["services_table"]["column_widths"]) == {"PID", "Status", "Startup"}
+    assert set(saved["processes_table"]["column_widths"]) == {"PID", "Status"}
 
 
 def test_saved_widths_for_unknown_columns_are_ignored(qtbot):
@@ -994,11 +992,8 @@ def test_saved_widths_for_unknown_columns_are_ignored(qtbot):
     from ui.main_window import MainWindow
 
     app_config = make_app_config()
-    app_config.main_window.column_widths = {
-        "processes.Status": 137,
-        "services.NoSuchColumn": 400,
-        "unkeyed": 60,
-    }
+    app_config.services_table.column_widths = {"NoSuchColumn": 400}
+    app_config.processes_table.column_widths = {"Status": 137}
     window = MainWindow(app_config, StubController(), QtLogEmitter())
     qtbot.addWidget(window)
 
@@ -1006,7 +1001,7 @@ def test_saved_widths_for_unknown_columns_are_ignored(qtbot):
     assert (
         window.process_panel.table.horizontalHeader().sectionSize(_PROCESS_STATUS_COL) == 137
     )
-    # The services table has no entry for its Status column: the default stands.
+    # The services table's Status has no saved entry: the default stands.
     assert window.services_panel.table.horizontalHeader().sectionSize(_SERVICE_STATUS_COL) == 110
 
 
@@ -1036,13 +1031,15 @@ def test_unchanged_column_widths_do_not_mark_the_layout_changed(qtbot):
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
     # Seed exactly what the tables now report, the way a prior session's close
-    # would have left the config.
-    window._app_config.main_window.column_widths = {
-        **window.services_panel.saved_column_widths(),
-        **window.process_panel.saved_column_widths(),
-    }
+    # would have left each table's section.
+    window._app_config.services_table.column_widths = window.services_panel.saved_column_widths()
+    window._app_config.processes_table.column_widths = window.process_panel.saved_column_widths()
 
-    assert "column_widths" not in window._changed_layout_fields()
+    # Scoped to the tables' own sections: whether the splitters have anything to
+    # say is those specs' business, not this one's.
+    sections = window._changed_layout_fields()
+    assert "services_table" not in sections
+    assert "processes_table" not in sections
 
 
 def test_close_survives_an_unwritable_config(qtbot, tmp_path, monkeypatch):
@@ -1051,10 +1048,10 @@ def test_close_survives_an_unwritable_config(qtbot, tmp_path, monkeypatch):
     import ui.main_window as main_window_module
     from config import ConfigError
 
-    def boom(path, section, fields):
+    def boom(path, sections):
         raise ConfigError("config.json is read-only")
 
-    monkeypatch.setattr(main_window_module, "update_config_section", boom)
+    monkeypatch.setattr(main_window_module, "update_config_sections", boom)
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), write_config_file(tmp_path))
     qtbot.addWidget(window)
     window.show()
@@ -1191,11 +1188,9 @@ def test_unchanged_splitter_position_does_not_rewrite_the_config(qtbot, tmp_path
     monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
     monkeypatch.setattr(window.tables_splitter, "sizes", lambda: [300, 150])
     # Seeded with what the tables report, as a prior session's close would have
-    # left them -- otherwise this close records the widths and rewrites.
-    app_config.main_window.column_widths = {
-        **window.services_panel.saved_column_widths(),
-        **window.process_panel.saved_column_widths(),
-    }
+    # left each section -- otherwise this close records the widths and rewrites.
+    app_config.services_table.column_widths = window.services_panel.saved_column_widths()
+    app_config.processes_table.column_widths = window.process_panel.saved_column_widths()
     before = open(config_path, encoding="utf-8").read()
 
     window.close()
@@ -1768,11 +1763,9 @@ def test_unchanged_window_size_does_not_rewrite_the_config(qtbot, tmp_path, monk
     monkeypatch.setattr(window.splitter, "sizes", lambda: [444, 222])
     monkeypatch.setattr(window.tables_splitter, "sizes", lambda: [300, 150])
     # Seeded with what the tables report, as a prior session's close would have
-    # left them -- otherwise this close records the widths and rewrites.
-    app_config.main_window.column_widths = {
-        **window.services_panel.saved_column_widths(),
-        **window.process_panel.saved_column_widths(),
-    }
+    # left each section -- otherwise this close records the widths and rewrites.
+    app_config.services_table.column_widths = window.services_panel.saved_column_widths()
+    app_config.processes_table.column_widths = window.process_panel.saved_column_widths()
     before = open(config_path, encoding="utf-8").read()
 
     window.close()
@@ -1897,21 +1890,24 @@ def test_splitter_and_window_size_are_written_in_one_go(qtbot, tmp_path, monkeyp
     monkeypatch.setattr(window.splitter, "sizes", lambda: [300, 366])
 
     writes = []
-    real_write = config_module.update_config_section
+    real_write = config_module.update_config_sections
     monkeypatch.setattr(
-        config_module, "update_config_section",
-        lambda path, section, fields: (writes.append(fields), real_write(path, section, fields))[1],
+        config_module, "update_config_sections",
+        lambda path, sections: (writes.append(sections), real_write(path, sections))[1],
     )
     import ui.main_window as main_window_module
     monkeypatch.setattr(
-        main_window_module, "update_config_section", config_module.update_config_section
+        main_window_module, "update_config_sections", config_module.update_config_sections
     )
 
     window.close()
 
     assert len(writes) == 1, f"the config was written {len(writes)} times on close"
-    assert writes[0]["splitter_sizes"] == [300, 366]
-    assert writes[0]["width"] == 1000
+    # The window geometry and the tables' widths may move together, but they
+    # still land in their own sections within that single rewrite.
+    assert writes[0]["main_window"]["splitter_sizes"] == [300, 366]
+    assert writes[0]["main_window"]["width"] == 1000
+    assert set(writes[0]["services_table"]["column_widths"]) == {"PID", "Status", "Startup"}
 
 
 def test_main_header_does_not_bold_its_sections(qtbot):
@@ -2754,7 +2750,7 @@ def test_tables_splitter_sizes_are_saved_on_close(qtbot, tmp_path, monkeypatch):
 
     fields = window._changed_layout_fields()
 
-    assert fields["tables_splitter_sizes"] == [320, 180]
+    assert fields["main_window"]["tables_splitter_sizes"] == [320, 180]
 
 
 def test_unchanged_tables_splitter_is_not_written(qtbot, tmp_path):
@@ -2767,7 +2763,7 @@ def test_unchanged_tables_splitter_is_not_written(qtbot, tmp_path):
     sizes = list(window.tables_splitter.sizes())
     window._app_config.main_window.tables_splitter_sizes = sizes
 
-    assert "tables_splitter_sizes" not in window._changed_layout_fields()
+    assert "tables_splitter_sizes" not in window._changed_layout_fields().get("main_window", {})
 
 
 def test_service_bulk_run_leaves_process_controls_enabled(qtbot):

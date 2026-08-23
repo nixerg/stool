@@ -47,10 +47,19 @@ class MainWindowConfig:
     # still saved alongside -- they are the size a restored (un-maximized)
     # window comes back at.
     maximized: bool = False
-    # Widths of both tables' draggable columns, keyed "<table>.<heading>" --
-    # "services.Status" -- rather than by index, so reordering a column cannot
-    # quietly hand one column's width to another. None means "nothing saved
-    # yet"; entries naming no living column are ignored when restored.
+
+
+@dataclass
+class TableConfig:
+    """Settings owned by one of the two tables. One class for both: unlike the
+    two windows' refresh intervals, nothing about a column width ticks to a
+    different clock depending on which table it sizes, so the sections differ
+    only in where they live, not in what they mean."""
+
+    # Widths of this table's draggable columns, keyed by heading text --
+    # "Status" -- rather than index, so reordering a column cannot quietly hand
+    # one column's width to another. None means "nothing saved yet"; entries
+    # naming no living column are ignored when restored.
     column_widths: dict[str, int] | None = None
 
 
@@ -86,6 +95,11 @@ class AppConfig:
     # Optional for the same reason the array is: a config predating this feature
     # must still construct.
     processes: list[ProcessConfig] = field(default_factory=list)
+    # Each table's own settings section, holding what the window writes back on
+    # close. Optional like every section: a config predating them has nothing to
+    # say and takes the defaults.
+    services_table: TableConfig = field(default_factory=TableConfig)
+    processes_table: TableConfig = field(default_factory=TableConfig)
 
 
 _REQUIRED_TOP_LEVEL_FIELDS = ("kill_timeout_seconds", "log_file", "services")
@@ -166,12 +180,13 @@ def _splitter_sizes(section: dict, key: str = "splitter_sizes") -> list[int] | N
     return list(value)
 
 
-def _column_widths(section: dict) -> dict[str, int] | None:
-    """Parse the persisted column widths. Written by the app itself, but validated
-    like everything else: a hand-edited or truncated value would otherwise reach
-    QHeaderView.setColumnWidth() as garbage. Keys naming no column this build
-    knows are not an error -- they are simply never looked up on restore."""
-    field_description = "main_window.column_widths"
+def _column_widths(section: dict, section_name: str) -> dict[str, int] | None:
+    """Parse one table's persisted column widths. Written by the app itself, but
+    validated like everything else: a hand-edited or truncated value would
+    otherwise reach QHeaderView.setColumnWidth() as garbage. Keys naming no
+    column this build knows are not an error -- they are simply never looked up
+    on restore."""
+    field_description = f"{section_name}.column_widths"
     if "column_widths" not in section:
         return None
     value = section["column_widths"]
@@ -190,6 +205,11 @@ def _column_widths(section: dict) -> dict[str, int] | None:
             )
         widths[key] = width
     return widths
+
+
+def _table_config(raw: dict, name: str) -> TableConfig:
+    """Parse one table's settings section. An absent section is an empty one."""
+    return TableConfig(column_widths=_column_widths(_section(raw, name), name))
 
 
 def _section(raw: dict, name: str) -> dict:
@@ -216,7 +236,6 @@ def _main_window_config(raw: dict) -> MainWindowConfig:
         splitter_sizes=_splitter_sizes(section),
         tables_splitter_sizes=_splitter_sizes(section, "tables_splitter_sizes"),
         maximized=_maximized(section),
-        column_widths=_column_widths(section),
     )
 
 
@@ -349,6 +368,8 @@ def load_config(path: str) -> AppConfig:
         add_service_window=_add_service_window_config(raw),
         add_process_window=_add_process_window_config(raw),
         processes=_processes(raw),
+        services_table=_table_config(raw, "services_table"),
+        processes_table=_table_config(raw, "processes_table"),
     )
 
 
@@ -616,22 +637,33 @@ def update_process_display_name(path: str, process_path: str, display_name: str)
     )
 
 
-def update_config_section(path: str, section: str, fields: dict) -> None:
-    """Set keys inside one section of the config file, leaving the rest of the
-    file -- and the section's other keys -- untouched.
+def update_config_sections(path: str, sections: dict[str, dict]) -> None:
+    """Set keys inside several sections of the config file in one read-modify-write,
+    leaving the rest of the file -- and each section's other keys -- untouched.
 
-    Used for state the app itself owns and writes back, such as the window size
-    and the splitter position. The section is created if it is not there yet: a
-    generated config leaves out what it has no value for."""
-    if not fields:
+    Used for the state the app itself owns and writes back on close: the window
+    geometry, the splitter positions, the tables' column widths. One write rather
+    than one per section, because rewriting the config reformats it, and closing
+    the window must not reformat it once per thing that moved. A section is
+    created if it is not there yet: a generated config leaves out what it has no
+    value for. Sections with empty field dicts are skipped."""
+    fields_by_name = {name: fields for name, fields in sections.items() if fields}
+    if not fields_by_name:
         return
 
     raw = _read_raw_config(path)
-    existing = raw.get(section, {})
-    if not isinstance(existing, dict):
-        raise ConfigError(
-            f"Config field {section} must be an object before it can be written to"
-        )
-    existing.update(fields)
-    raw[section] = existing
+    for section, fields in fields_by_name.items():
+        existing = raw.get(section, {})
+        if not isinstance(existing, dict):
+            raise ConfigError(
+                f"Config field {section} must be an object before it can be written to"
+            )
+        existing.update(fields)
+        raw[section] = existing
     _write_json_atomically(path, raw)
+
+
+def update_config_section(path: str, section: str, fields: dict) -> None:
+    """Set keys inside one section of the config file, leaving the rest of the
+    file -- and the section's other keys -- untouched."""
+    update_config_sections(path, {section: fields})

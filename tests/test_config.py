@@ -10,6 +10,7 @@ from config import (
     remove_process_from_config,
     remove_service_from_config,
     update_config_section,
+    update_config_sections,
     update_process_display_name,
     update_service_display_name,
     AddServiceWindowConfig,
@@ -19,6 +20,7 @@ from config import (
     MainWindowConfig,
     ServiceConfig,
     ProcessConfig,
+    TableConfig,
 )
 
 
@@ -746,6 +748,53 @@ def test_update_config_section_rejects_a_section_that_is_not_an_object(tmp_path)
         update_config_section(path, "main_window", {"width": 1400})
 
 
+# -- update_config_sections --
+
+def test_update_config_sections_writes_several_sections_in_one_go(tmp_path):
+    """The close path saves the window geometry and both tables' widths; three
+    separate rewrites would reformat the file three times over."""
+    path = write_config(tmp_path, _minimal(main_window={"width": 1400, "height": 900}))
+
+    update_config_sections(path, {
+        "main_window": {"height": 950},
+        "services_table": {"column_widths": {"Status": 130}},
+        "processes_table": {"column_widths": {"PID": 85}},
+    })
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert raw["main_window"] == {"width": 1400, "height": 950}
+    assert raw["services_table"] == {"column_widths": {"Status": 130}}
+    assert raw["processes_table"] == {"column_widths": {"PID": 85}}
+
+
+def test_update_config_sections_skips_empty_field_dicts(tmp_path):
+    """A section that did not change must not be created out of nothing."""
+    path = write_config(tmp_path, _minimal())
+
+    update_config_sections(path, {
+        "main_window": {},
+        "services_table": {"column_widths": {"Status": 130}},
+    })
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert "main_window" not in raw
+    assert raw["services_table"] == {"column_widths": {"Status": 130}}
+
+
+def test_update_config_sections_with_nothing_to_write_is_a_noop(tmp_path):
+    path = write_config(tmp_path, _minimal())
+    before = open(path, encoding="utf-8").read()
+
+    update_config_sections(path, {"main_window": {}, "services_table": {}})
+
+    assert open(path, encoding="utf-8").read() == before
+
+
+def test_update_config_sections_reports_a_missing_file(tmp_path):
+    with pytest.raises(ConfigError, match="not found"):
+        update_config_sections(str(tmp_path / "nope.json"), {"main_window": {"width": 1400}})
+
+
 # -- create_default_config --
 
 def test_create_default_config_writes_a_file_that_loads(tmp_path):
@@ -793,56 +842,85 @@ def test_load_config_rejects_a_non_boolean_maximized(tmp_path):
         load_config(path)
 
 
-def test_load_config_defaults_column_widths_to_none_when_absent(tmp_path):
-    """Configs written before column widths were kept must keep loading."""
+def test_load_config_defaults_both_table_sections_when_absent(tmp_path):
+    """Configs written before the tables had their own sections must keep
+    loading; an absent section is an empty one."""
     path = write_config(tmp_path, _minimal(main_window={"width": 1400}))
 
-    assert load_config(path).main_window.column_widths is None
+    result = load_config(path)
+
+    assert result.services_table == TableConfig()
+    assert result.processes_table == TableConfig()
+    assert result.services_table.column_widths is None
 
 
-def test_load_config_reads_the_saved_column_widths(tmp_path):
+def test_load_config_reads_each_tables_column_widths(tmp_path):
+    """The tables' widths live in sections of their own, keyed by heading, so
+    one table's widths can neither collide with nor leak into the other's."""
+    path = write_config(tmp_path, _minimal(
+        services_table={"column_widths": {"PID": 90, "Status": 140, "Startup": 95}},
+        processes_table={"column_widths": {"PID": 85, "Status": 120}},
+    ))
+
+    result = load_config(path)
+
+    assert result.services_table == TableConfig(
+        column_widths={"PID": 90, "Status": 140, "Startup": 95}
+    )
+    assert result.processes_table == TableConfig(column_widths={"PID": 85, "Status": 120})
+
+
+def test_load_config_one_table_section_without_the_other(tmp_path):
+    path = write_config(tmp_path, _minimal(processes_table={"column_widths": {"Status": 120}}))
+
+    result = load_config(path)
+
+    assert result.services_table == TableConfig()
+    assert result.processes_table.column_widths == {"Status": 120}
+
+
+def test_load_config_ignores_flat_column_widths_from_the_previous_layout(tmp_path):
+    """The widths lived under main_window for exactly one build; the move to
+    per-table sections is a hard cut like the nesting one, and the old keys are
+    not read rather than half-migrated."""
     path = write_config(tmp_path, _minimal(main_window={
-        "column_widths": {
-            "services.PID": 90,
-            "services.Status": 140,
-            "processes.Status": 120,
-        },
+        "column_widths": {"services.PID": 90, "processes.Status": 120},
     }))
 
-    assert load_config(path).main_window.column_widths == {
-        "services.PID": 90,
-        "services.Status": 140,
-        "processes.Status": 120,
-    }
+    result = load_config(path)
+
+    assert result.services_table.column_widths is None
+    assert result.processes_table.column_widths is None
 
 
-@pytest.mark.parametrize("bad_value", ["nope", ["services.PID", 90], 90, True, None])
-def test_load_config_rejects_column_widths_that_are_not_an_object(tmp_path, bad_value):
-    path = write_config(tmp_path, _minimal(main_window={"column_widths": bad_value}))
+@pytest.mark.parametrize("section", ["services_table", "processes_table"])
+@pytest.mark.parametrize("bad_value", ["nope", ["PID", 90], 90, True, None])
+def test_load_config_rejects_column_widths_that_are_not_an_object(tmp_path, section, bad_value):
+    path = write_config(tmp_path, _minimal(**{section: {"column_widths": bad_value}}))
 
-    with pytest.raises(ConfigError, match=r"main_window\.column_widths"):
+    with pytest.raises(ConfigError, match=rf"{section}\.column_widths"):
         load_config(path)
 
 
+@pytest.mark.parametrize("section", ["services_table", "processes_table"])
 @pytest.mark.parametrize("bad_value", ["90", 90.5, True, None, 0, -10])
-def test_load_config_rejects_bad_column_width_values(tmp_path, bad_value):
-    path = write_config(
-        tmp_path, _minimal(main_window={"column_widths": {"services.PID": bad_value}})
-    )
+def test_load_config_rejects_bad_column_width_values(tmp_path, section, bad_value):
+    path = write_config(tmp_path, _minimal(**{section: {"column_widths": {"PID": bad_value}}}))
 
-    with pytest.raises(ConfigError, match=r"main_window\.column_widths"):
+    with pytest.raises(ConfigError, match=rf"{section}\.column_widths"):
         load_config(path)
 
 
-def test_create_default_config_omits_the_column_widths(tmp_path):
-    """Like the splitter position, they are the app's own state rather than a
-    setting: the window writes them the first time it closes."""
+def test_create_default_config_omits_the_table_sections(tmp_path):
+    """The widths are the app's own state rather than a setting: the window
+    writes them the first time it closes, into sections it creates itself."""
     path = str(tmp_path / "config.json")
 
     create_default_config(path)
 
     raw = json.loads(open(path, encoding="utf-8").read())
-    assert "column_widths" not in raw["main_window"]
+    assert "services_table" not in raw
+    assert "processes_table" not in raw
 
 
 def test_create_default_config_spells_out_the_settings_it_defaults(tmp_path):
