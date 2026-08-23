@@ -189,21 +189,21 @@ def test_a_section_heading_carries_its_text_and_a_findable_name(qtbot):
     assert "font-weight" in heading.styleSheet()
 
 
-# -- two-sided column resizing -------------------------------------------------
+# -- left-border column resizing -----------------------------------------------
 #
-# The elastic column sits at the far left and absorbs every width change, so a
-# section dragged by its right border slides: its left border drifts with the
-# mouse. The two-sided header adds the other gesture -- grab a few pixels
-# inside a section's LEFT border and that border tracks the mouse while the
-# right one holds still.
+# The elastic column sits at the far left and absorbs every width change, so
+# Qt's own right-border drag makes a section slide: its left border drifts with
+# the mouse. That gesture is switched off here on purpose; a section is resized
+# by grabbing a few pixels either side of its LEFT border, and the right border
+# holds still while it does.
 
-def make_two_sided_table(qtbot):
+def make_left_border_table(qtbot):
     """A three-column table shaped like the real ones: elastic name first, two
     draggable columns after it."""
-    from ui.tables import make_columns_resizable, two_sided_header
+    from ui.tables import left_border_header, make_columns_resizable
 
     table = QTableWidget(1, 3)
-    two_sided_header(table)
+    left_border_header(table)
     qtbot.addWidget(table)
     table.show()
     resize_table(table, 600)
@@ -228,9 +228,9 @@ def drag_from(header, x, delta):
 
 
 def test_dragging_a_left_border_widens_the_column_with_its_right_edge_fixed(qtbot):
-    """The whole point of the second gesture: whatever the left border does,
-    the right one holds still, so the column resizes without sliding."""
-    table = make_two_sided_table(qtbot)
+    """The whole point of the gesture: whatever the left border does, the right
+    one holds still, so the column resizes without sliding."""
+    table = make_left_border_table(qtbot)
     header = table.horizontalHeader()
     right_edge_before = header.sectionViewportPosition(1) + header.sectionSize(1)
 
@@ -243,7 +243,7 @@ def test_dragging_a_left_border_widens_the_column_with_its_right_edge_fixed(qtbo
 def test_narrowing_from_the_left_border_hands_the_width_to_the_elastic_column(qtbot):
     """The freed width has to go somewhere; the elastic column on the far left
     is what takes it, which is what keeps the right border anchored."""
-    table = make_two_sided_table(qtbot)
+    table = make_left_border_table(qtbot)
     header = table.horizontalHeader()
     stretch_before = header.sectionSize(0)
     right_edge_before = header.sectionViewportPosition(1) + header.sectionSize(1)
@@ -255,35 +255,86 @@ def test_narrowing_from_the_left_border_hands_the_width_to_the_elastic_column(qt
     assert header.sectionViewportPosition(1) + header.sectionSize(1) == right_edge_before
 
 
-def test_a_shared_boundary_resizes_whichever_column_the_press_lands_inside(qtbot):
-    """Two resizable columns meet in the middle of the line: the left column's
-    side keeps the classic drag, the right column's side drags that column in
-    place. Neither side may go dead."""
-    table = make_two_sided_table(qtbot)
+def test_the_line_before_a_column_resizes_it_from_either_side(qtbot):
+    """The line between two resizable columns belongs to the right-hand one,
+    from both sides of it -- there is no second gesture for the left-hand one
+    to collide with."""
+    table = make_left_border_table(qtbot)
     header = table.horizontalHeader()
-    boundary = header.sectionViewportPosition(2)
 
-    # Just inside column 2: its left border, anchored at its right edge.
-    drag_from(header, boundary + 2, 10)
+    # From the left column's side of the line.
+    boundary = header.sectionViewportPosition(2)
+    drag_from(header, boundary - 2, 10)
     assert header.sectionSize(2) == 50
     assert header.sectionSize(1) == 160
 
-    # Just inside column 1: Qt's classic right-border grip, left to it. The
-    # first drag moved everything to its left, so the boundary is read again.
+    # From the right column's side. Everything to the left moved with the first
+    # drag, so the line is read again rather than reused.
     boundary = header.sectionViewportPosition(2)
-    drag_from(header, boundary - 2, 20)
-    assert header._left_drag is None, "the classic gesture must stay Qt's own"
-    assert header.sectionSize(1) != 160
-    assert header.sectionSize(2) == 50
+    drag_from(header, boundary + 2, -15)
+    assert header.sectionSize(2) == 65
+    assert header.sectionSize(1) == 160
 
 
-def test_a_button_column_is_not_resizable_from_its_left_border(qtbot):
-    """ResizeToContents columns hold no text to reveal; a grip there would only
-    offer a way to clip the buttons."""
-    from ui.tables import make_columns_resizable, two_sided_header
+def test_the_sliding_right_border_drag_is_gone(qtbot):
+    """A press away from every left-border band must start nothing at all --
+    Qt's old right-border resize used to fire from exactly such a spot."""
+    table = make_left_border_table(qtbot)
+    header = table.horizontalHeader()
+    before = tuple(header.sectionSize(c) for c in range(3))
+
+    # Mid-column: half a column away from its own left border and from the
+    # next one. (The line just inside the right border is alive again -- it is
+    # the next column's left border now, and the either-side test pins that.)
+    drag_from(
+        header,
+        header.sectionViewportPosition(1) + header.sectionSize(1) // 2,
+        20,
+    )
+
+    assert tuple(header.sectionSize(c) for c in range(3)) == before
+
+
+def test_the_cursor_grabs_only_over_lines_that_can_move(qtbot):
+    """Qt's own hover logic still offers its resize cursor over lines this
+    header has made dead -- before the button columns above all. The cursor
+    must say grab only where a drag can actually happen."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from ui.tables import left_border_header, make_columns_resizable
 
     table = QTableWidget(1, 3)
-    two_sided_header(table)
+    left_border_header(table)
+    qtbot.addWidget(table)
+    table.show()
+    resize_table(table, 600)
+    header = table.horizontalHeader()
+    header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+    make_columns_resizable(table, elastic_column=0, widths={1: 160})
+    QApplication.processEvents()
+
+    def cursor_at(x):
+        QTest.mouseMove(header.viewport(), QPoint(x, header.rect().center().y()))
+        return header.viewport().cursor().shape()
+
+    # A live band: the line before a resizable column.
+    assert cursor_at(header.sectionViewportPosition(1) + 2) == Qt.CursorShape.SplitHCursor
+
+    # Mid-column, and both sides of the line before the button column: dead.
+    mid_column_1 = header.sectionViewportPosition(1) + header.sectionSize(1) // 2
+    assert cursor_at(mid_column_1) == Qt.CursorShape.ArrowCursor
+    assert cursor_at(header.sectionViewportPosition(2) - 3) == Qt.CursorShape.ArrowCursor
+    assert cursor_at(header.sectionViewportPosition(2) + 4) == Qt.CursorShape.ArrowCursor
+
+
+def test_a_button_column_takes_no_grip_and_gives_none_back(qtbot):
+    """ResizeToContents columns hold no text to reveal, so their own lines stay
+    dead -- and so does the line before them, which would otherwise hand the
+    press back to the interactive neighbour's old right-border grip."""
+    from ui.tables import left_border_header, make_columns_resizable
+
+    table = QTableWidget(1, 3)
+    left_border_header(table)
     qtbot.addWidget(table)
     table.show()
     resize_table(table, 600)
@@ -293,8 +344,12 @@ def test_a_button_column_is_not_resizable_from_its_left_border(qtbot):
     QApplication.processEvents()
     before = (header.sectionSize(0), header.sectionSize(1), header.sectionSize(2))
 
+    # Inside the button column: no grip of its own.
     assert header._left_border_hit(header.sectionViewportPosition(2) + 6) is None
     drag_from(header, header.sectionViewportPosition(2) + 6, 20)
+    assert (header.sectionSize(0), header.sectionSize(1), header.sectionSize(2)) == before
 
-    after = (header.sectionSize(0), header.sectionSize(1), header.sectionSize(2))
-    assert after == before
+    # On the line itself, from the neighbour's side: the line belongs to the
+    # button column, which cannot be resized, so nothing may move.
+    drag_from(header, header.sectionViewportPosition(2) - 2, 20)
+    assert (header.sectionSize(0), header.sectionSize(1), header.sectionSize(2)) == before

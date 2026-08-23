@@ -45,7 +45,7 @@ from ui.tables import (
     row_icon_button,
     section_heading,
     set_item_text_silently,
-    two_sided_header,
+    left_border_header,
 )
 from worker import ActionWaitBridge, ActionWorker
 
@@ -172,9 +172,9 @@ class ServicesPanel(QWidget):
 
     def _build_table(self) -> QTableWidget:
         self.table = QTableWidget(0, 6)
-        # Left-border resizing: a column's left edge drags with the right one
-        # held still, instead of only the sliding right-border drag.
-        two_sided_header(self.table)
+        # Left-border resizing only: a column's left edge drags with the right
+        # one held still, and the sliding right-border gesture is gone.
+        left_border_header(self.table)
         self.table.setHorizontalHeaderLabels(
             ["Service Name", "PID", "Status", "Startup", "Actions", ""]
         )

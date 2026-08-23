@@ -93,22 +93,26 @@ class NoFocusRectDelegate(QStyledItemDelegate):
         super().paint(painter, option, index)
 
 
-class TwoSidedHeaderView(QHeaderView):
-    """A horizontal header whose interactive sections can be resized from their
-    left border as well as their right one.
+class LeftBorderHeaderView(QHeaderView):
+    """A horizontal header whose resizable sections drag from their LEFT border
+    only -- the right border is the anchored one.
 
-    Dragging a section's right border moves that border -- but since the elastic
-    (Stretch) column sits at the far left and absorbs every change, the
-    section's *left* border drifts too, and the whole column slides under the
-    drag. Grabbing a section a few pixels inside its LEFT border does the
-    opposite: the left border tracks the mouse and the right border holds still.
-    It is the same absorption seen from the other end -- shrinking the section
-    hands the width to the stretch column on the far left, which nudges every
-    position after it rightward by exactly what the left border moved.
+    Qt's own gesture drags a section by its right border. With the elastic
+    (Stretch) column sitting at the far left and absorbing every change, that
+    makes the section slide: its left border drifts along under the mouse while
+    the grabbed edge moves, which reads as nonsense. So the native gesture is
+    switched off here on purpose, and a left-border one takes its place: grab a
+    few pixels either side of a section's left border and THAT border tracks the
+    mouse while the right border holds still. It is the same absorption seen
+    from the useful end -- shrinking the section hands the width to the stretch
+    column on the far left, which nudges every position after it rightward by
+    exactly what the left border moved.
 
-    A boundary between two resizable columns therefore serves both: pressing on
-    the left column's side of the line gives the classic drag of that column,
-    pressing on the right column's side resizes the right-hand one in place.
+    The line between two sections therefore belongs to the right-hand one, from
+    both sides; there is no second gesture to collide with. The stretched name
+    column has no grabbable line of its own -- it is the absorber, taking what
+    the others leave -- and the button columns keep no handles for the same
+    reason they stay ResizeToContents.
 
     This only behaves as described while the stretch column is the leftmost
     visible one -- the anchoring leans on it being the slack absorber."""
@@ -117,17 +121,18 @@ class TwoSidedHeaderView(QHeaderView):
         super().__init__(orientation, parent)
         self.setMouseTracking(True)
         # An active left-border drag: (section, x of its left border at press,
-        # the section's width at press). None whenever the mouse is doing
-        # anything else -- Qt's own grips stay fully in charge then.
+        # the section's width at press). None whenever the press missed every
+        # grip -- presses are swallowed rather than passed on, so no native
+        # resize can start by accident.
         self._left_drag = None
-        self._cursor_ours = False
 
     def _grip_width(self) -> int:
-        """How close to a border a press has to land, matching Qt's own grips."""
+        """How close to a border a press has to land, matching Qt's old grips."""
         return self.style().pixelMetric(QStyle.PixelMetric.PM_HeaderGripMargin, None, self)
 
     def _left_border_hit(self, x: int) -> int | None:
-        """The interactive section whose LEFT border x sits within grip range of."""
+        """The interactive section whose LEFT border x sits within grip range of,
+        on either side of the line -- the band around a boundary is one target."""
         grip = self._grip_width()
         for v in range(self.count()):
             section = self.logicalIndex(v)
@@ -135,20 +140,21 @@ class TwoSidedHeaderView(QHeaderView):
             if left - grip > x:
                 break
             if (
-                0 <= x - left <= grip
+                abs(x - left) <= grip
                 and self.sectionResizeMode(section) == QHeaderView.ResizeMode.Interactive
             ):
                 return section
         return None
 
     def mousePressEvent(self, event) -> None:
-        x = int(event.position().x())
         if event.button() == Qt.MouseButton.LeftButton:
-            section = self._left_border_hit(x)
+            # Swallowed whether or not a grip was hit: handing misses back to Qt
+            # would let its right-border resize start, and that gesture is gone.
+            section = self._left_border_hit(int(event.position().x()))
             if section is not None:
-                self._left_drag = (section, x, self.sectionSize(section))
-                event.accept()
-                return
+                self._left_drag = (section, int(event.position().x()), self.sectionSize(section))
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
@@ -161,14 +167,16 @@ class TwoSidedHeaderView(QHeaderView):
             event.accept()
             return
         super().mouseMoveEvent(event)
-        # Qt has just shaped the cursor for its own right-side grips; shape it
-        # for ours without taking theirs back away from them.
-        if self._left_border_hit(x) is not None:
-            self.setCursor(Qt.CursorShape.SplitHCursor)
-            self._cursor_ours = True
-        elif self._cursor_ours:
-            self.unsetCursor()
-            self._cursor_ours = False
+        # Qt's own move handler still shapes the cursor for its old right-border
+        # grips -- including lines this header has made dead, such as the ones
+        # around the button columns, where nothing can drag. It writes to the
+        # viewport, so the answer goes there too and lands after it: split
+        # arrows over a live band, plain arrow anywhere else.
+        self.viewport().setCursor(
+            Qt.CursorShape.SplitHCursor
+            if self._left_border_hit(x) is not None
+            else Qt.CursorShape.ArrowCursor
+        )
 
     def mouseReleaseEvent(self, event) -> None:
         if self._left_drag is not None:
@@ -177,18 +185,13 @@ class TwoSidedHeaderView(QHeaderView):
             return
         super().mouseReleaseEvent(event)
 
-    def leaveEvent(self, event) -> None:
-        if self._cursor_ours:
-            self.unsetCursor()
-            self._cursor_ours = False
-        super().leaveEvent(event)
 
-
-def two_sided_header(table) -> TwoSidedHeaderView:
-    """Swap `table`'s horizontal header for the two-sided one, so its draggable
-    columns can be resized from either border. Call before the table is used --
-    replacing the header later would drop whatever the old one was told."""
-    header = TwoSidedHeaderView(Qt.Orientation.Horizontal, table)
+def left_border_header(table) -> LeftBorderHeaderView:
+    """Swap `table`'s horizontal header for the left-border one, so its draggable
+    columns resize from their left border with the right one anchored. Call
+    before the table is used -- replacing the header later would drop whatever
+    the old one was told."""
+    header = LeftBorderHeaderView(Qt.Orientation.Horizontal, table)
     table.setHorizontalHeader(header)
     return header
 

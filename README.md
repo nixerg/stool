@@ -249,9 +249,10 @@ The two tables are captioned **Services** and **Processes**, and the divider you
 drag between them carries a rule. Both are there for the same reason: the two
 tables have column headings of their own, so without a caption and a line the
 process rows and the buttons above them read as the bottom of one long list.
-Column headings resize from either border: grabbing a heading's left edge drags
-that edge with the column's far side held still, so a column can be widened
-where it stands instead of sliding.
+Columns resize from their left border only: grab the left edge of a heading —
+from either side of the line — and that edge follows the mouse while the
+column's far side holds still, so nothing slides. The name column takes what
+the others leave.
 
 Renaming works as it does for services: double-click the name, and the new label
 is written back to the config as `display_name`. It changes nothing about which
