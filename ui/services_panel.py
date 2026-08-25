@@ -700,11 +700,39 @@ class ServicesPanel(QWidget):
             self._set_bulk_buttons_enabled(True)
         self.changed.emit()
 
+    def _services_requiring(self, action: str) -> list[ServiceConfig]:
+        """The services a bulk action would actually change.
+
+        Stop All has nothing to do to an already-stopped service, Start All to
+        an already-running one, so those sit out; a service with no reading yet
+        or in one of the in-between states stays in -- the same rule the
+        buttons' enabled state applies. Restart All takes everything."""
+        if action == "stop":
+            settled = ServiceStatus.STOPPED
+        elif action == "start":
+            settled = ServiceStatus.RUNNING
+        else:
+            return list(self._services)
+        return [
+            svc for svc in self._services
+            if self._last_status.get(svc.name) is not settled
+        ]
+
     def _on_bulk_clicked(self, action: str) -> None:
+        targets = self._services_requiring(action)
+        total = len(self._services)
+        if not targets:
+            # The button greys out when nothing needs the action; reaching here
+            # means a poll changed the facts between press and confirmation.
+            return
+        # When the bulk run would leave some services alone, say so -- a bare
+        # count would read as the whole list again.
+        scope = f"{len(targets)} of {total}" if len(targets) != total else f"{total}"
+        noun = "service" if total == 1 else "services"
         reply = QMessageBox.question(
             self,
             "Confirm",
-            f"This will {action} {len(self._services)} services. Continue?",
+            f"This will {action} {scope} {noun}. Continue?",
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -712,19 +740,21 @@ class ServicesPanel(QWidget):
         # The log is a running stream from several services at once; marking both
         # ends of a bulk run is what makes its lines findable as a block.
         self._bulk_label = _BULK_LABELS[action]
-        self._logger.info(f"--- {self._bulk_label}: {len(self._services)} services ---")
+        self._logger.info(f"--- {self._bulk_label}: {scope} services ---")
 
-        for row in range(len(self._services)):
+        for row in (self._row_of(svc.name) for svc in targets):
+            if row is None:
+                continue
             self._busy_services.add(self._services[row].name)
             self._set_row_buttons_enabled(row, False)
 
         self._set_bulk_buttons_enabled(False)
 
-        wait = self._new_action_wait([svc.name for svc in self._services])
+        wait = self._new_action_wait([svc.name for svc in targets])
         action_func = {
-            "stop": lambda: self._controller.stop_all(self._services, wait),
-            "start": lambda: self._controller.start_all(self._services, wait),
-            "restart": lambda: self._controller.restart_all(self._services, wait),
+            "stop": lambda: self._controller.stop_all(targets, wait),
+            "start": lambda: self._controller.start_all(targets, wait),
+            "restart": lambda: self._controller.restart_all(targets, wait),
         }[action]
 
         worker = ActionWorker(action_func)

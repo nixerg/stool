@@ -43,6 +43,7 @@ class StubController:
         self.poll_result = {}
         self.stop_calls = []
         self.stop_all_calls = []
+        self.start_all_calls = []
         self.kill_calls = []
         self.polled_names = []
 
@@ -69,6 +70,7 @@ class StubController:
         return [ActionResult(s.name, "stop", True, "stopped") for s in services]
 
     def start_all(self, services, wait=None):
+        self.start_all_calls.append([s.name for s in services])
         return [ActionResult(s.name, "start", True, "started") for s in services]
 
     def restart_all(self, services, wait=None):
@@ -222,7 +224,6 @@ def test_row_stop_button_calls_controller_and_refreshes(qtbot):
     stop_button.click()
 
     qtbot.waitUntil(lambda: controller.stop_calls == ["Spooler"], timeout=2000)
-
 
 def test_stop_all_button_shows_confirmation_and_calls_controller(qtbot, monkeypatch):
     from ui.main_window import MainWindow
@@ -1479,6 +1480,7 @@ def test_bulk_action_brackets_its_log_lines(qtbot, monkeypatch, caplog):
     from ui.main_window import MainWindow
 
     confirm(monkeypatch)
+
     controller = StubController()
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
     qtbot.addWidget(window)
@@ -1540,6 +1542,108 @@ def test_bulk_summary_reports_an_action_that_raised(qtbot, monkeypatch, caplog):
     assert any(
         r.message == "Stop All: failed: rpc server unavailable" for r in caplog.records
     )
+
+
+def test_stop_all_leaves_already_stopped_services_alone(qtbot, monkeypatch):
+    """An already-stopped service has no use for a stop command, so Stop All
+    marches only the rows a stop would actually change."""
+    confirm(monkeypatch)
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_statuses(window.services_panel, {
+        "Spooler": ServiceStatus.RUNNING,
+        "MyCustomSvc": ServiceStatus.STOPPED,
+    })
+
+    window.services_panel.stop_all_button.click()
+
+    qtbot.waitUntil(lambda: controller.stop_all_calls == [["Spooler"]], timeout=2000)
+
+
+def test_start_all_leaves_already_running_services_alone(qtbot, monkeypatch):
+    """The mirror rule: Start All skips whatever already runs."""
+    confirm(monkeypatch)
+    from ui.main_window import MainWindow
+
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_statuses(window.services_panel, {
+        "Spooler": ServiceStatus.RUNNING,
+        "MyCustomSvc": ServiceStatus.STOPPED,
+    })
+
+    window.services_panel.start_all_button.click()
+
+    qtbot.waitUntil(lambda: controller.start_all_calls == [["MyCustomSvc"]], timeout=2000)
+
+
+def test_restart_all_still_takes_every_service(qtbot, monkeypatch):
+    """A restart is meaningful in either direction, so no service sits out."""
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+
+    class RecordingStub(StubController):
+        def __init__(self):
+            super().__init__()
+            self.restart_batches = []
+
+        def restart_all(self, services, wait=None):
+            self.restart_batches.append([s.name for s in services])
+            return super().restart_all(services, wait)
+
+    controller = RecordingStub()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_statuses(window.services_panel, {
+        "Spooler": ServiceStatus.RUNNING,
+        "MyCustomSvc": ServiceStatus.STOPPED,
+    })
+
+    window.services_panel.restart_all_button.click()
+
+    qtbot.waitUntil(
+        lambda: controller.restart_batches == [["Spooler", "MyCustomSvc"]], timeout=2000
+    )
+
+
+def test_bulk_confirmation_and_log_count_only_the_services_that_need_it(
+    qtbot, monkeypatch, caplog
+):
+    """The dialog used to say the whole list would be acted on even when half of
+    it was already in the target state."""
+    import logging
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from ui.main_window import MainWindow
+
+    asked = {}
+
+    def remember_text(parent, title, text, *args, **kwargs):
+        asked["text"] = text
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(remember_text))
+
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_statuses(window.services_panel, {
+        "Spooler": ServiceStatus.RUNNING,
+        "MyCustomSvc": ServiceStatus.STOPPED,
+    })
+
+    with caplog.at_level(logging.INFO, logger="service_control"):
+        window.services_panel.stop_all_button.click()
+        qtbot.waitUntil(lambda: controller.stop_all_calls == [["Spooler"]], timeout=2000)
+
+    assert asked["text"] == "This will stop 1 of 2 services. Continue?"
+    assert "--- Stop All: 1 of 2 services ---" in [r.message for r in caplog.records]
 
 
 def test_table_cells_cannot_be_selected(qtbot):
