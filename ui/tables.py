@@ -23,26 +23,6 @@ def _shifted(base: QColor, toward: QColor, amount: float) -> QColor:
     )
 
 
-def header_style(palette: QPalette) -> str:
-    """A flat header disappears into the rows. This lifts it off them without
-    turning it into a band of colour: a few shades off the row background, and a
-    line under it to seat the table.
-
-    Derived from the palette rather than pinned, so it follows a dark theme the
-    way the row icons do. A hardcoded light grey would leave the near-white text
-    a dark theme supplies sitting on it, unreadable."""
-    base = palette.base().color()
-    text = palette.text().color()
-    return f"""
-QHeaderView::section {{
-    background-color: {_shifted(base, text, 0.14).name()};
-    border: none;
-    border-bottom: 1px solid {_shifted(base, text, 0.35).name()};
-    padding: 4px;
-}}
-"""
-
-
 # Nothing in these tables can be selected, so the hover highlight the native styles
 # paint under the pointer promises an interaction the row does not have.
 CONTROL_TABLE_STYLE = """
