@@ -3346,3 +3346,74 @@ def test_the_rule_is_a_colour_the_theme_can_see(qtbot, tmp_path):
     dark.setColor(QPalette.ColorRole.Text, QColor("white"))
 
     assert _splitter_style(light) != _splitter_style(dark)
+
+
+def test_the_walk_steps_over_the_buttons_an_expanded_group_hides(qtbot, tmp_path):
+    """Continuation rows hide their source buttons without disabling them. A
+    walk that filtered on enabled alone would take them as stops, and setFocus()
+    on a hidden widget does nothing -- so Tab moved the index, focus stayed put,
+    and the next Tab recomputed the same dead index. The walk stalled for good
+    on the first expanded group."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    window, _, key = make_window_with_process(
+        qtbot, tmp_path, [_worker_instance(1, 1.0), _worker_instance(2, 2.0)]
+    )
+    window.show()
+    qtbot.waitExposed(window)
+    qtbot.waitUntil(
+        lambda: len(window.process_panel._groups.get(key, [])) >= 2, timeout=2000
+    )
+
+    window.process_panel._on_toggle_group_clicked(key)
+    QApplication.processEvents()
+    # Forced rather than waited for, so this pins the filter itself and not
+    # whichever event happens to retake the snapshot first.
+    window._refresh_tab_stops()
+
+    # The hidden source buttons of the continuation row are not stops.
+    assert [w for w in window._tab_stops if w.isHidden()] == []
+
+    # And the walk actually moves: from every stop, Tab lands somewhere else.
+    stops = list(window._tab_stops)
+    for stop in stops:
+        stop.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Tab)
+        QApplication.processEvents()
+        assert QApplication.focusWidget() is not stop
+
+
+def test_the_snapshot_is_taken_before_the_window_is_shown(qtbot, tmp_path):
+    """isVisible() is False for every widget until the window is shown, and the
+    first snapshot is taken at the end of _build_ui(). Filtering on it there
+    would leave the walk empty; isHidden() is the predicate that separates
+    "deliberately hidden" from "not on screen yet"."""
+    window, _, _ = make_window_with_process(qtbot, tmp_path, [])
+
+    assert not window.isVisible()
+    assert window._tab_stops
+    assert window.services_panel.stop_all_button in window._tab_stops
+
+
+def test_a_pruned_walk_returns_the_stops_it_kept(qtbot, tmp_path):
+    """_live_stops() built its filtered list and then returned the unfiltered
+    field, so the pruning it advertised never reached the caller."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication, QPushButton
+
+    window, _, _ = make_window_with_process(qtbot, tmp_path, [])
+    window.show()
+    qtbot.waitExposed(window)
+
+    victim = QPushButton()
+    window._tab_stops.insert(0, victim)
+    victim.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    stops = window._live_stops()
+    assert victim not in stops
+    assert all(not w.isHidden() and w.isEnabled() for w in stops)
+    QApplication.processEvents()

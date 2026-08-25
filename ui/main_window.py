@@ -321,17 +321,24 @@ class MainWindow(QMainWindow):
         side while this window still holds their wrappers; touching one raises
         RuntimeError, and an exception escaping an event filter is swallowed
         by Qt -- which would eat every later Tab. Probing each entry prunes
-        them and retakes the snapshot the first time one is found."""
+        them and retakes the snapshot the first time one is found.
+
+        isHidden() rather than isVisible(): the two differ for a control whose
+        window has not been shown yet, where isVisible() is False for every
+        widget and would report the entire walk as dead."""
         live = []
         for stop in self._tab_stops:
             try:
-                if stop.isVisible() and stop.isEnabled():
+                if not stop.isHidden() and stop.isEnabled():
                     live.append(stop)
             except RuntimeError:
                 continue
         if len(live) != len(self._tab_stops):
+            # Something in the snapshot is gone or no longer walkable; retake it
+            # from the live widgets rather than trusting the pruned copy.
             self._refresh_tab_stops()
-        return self._tab_stops
+            return self._tab_stops
+        return live
 
     def _step_focus(self, stops: list, forward: bool) -> None:
         """Move focus to the neighbour of the current stop, wrapping at both
@@ -357,7 +364,13 @@ class MainWindow(QMainWindow):
         and as polls fill the process table, so the snapshot is retaken each
         time a panel reports a change or a poll lands. The log view is skipped
         deliberately: a read-only document takes a focus stop but shows no
-        clear selection, which reads as the walk landing on nothing."""
+        clear selection, which reads as the walk landing on nothing.
+
+        Hidden controls are skipped as firmly as disabled ones: a continuation
+        row inside an expanded process group hides its source buttons without
+        disabling them, and setFocus() on a hidden widget silently does nothing
+        -- so taking one as a stop would move the index, leave focus where it
+        was, and stall the walk there for good."""
         services = self.services_panel
         process = self.process_panel
         self._tab_stops = [
@@ -374,7 +387,7 @@ class MainWindow(QMainWindow):
                 self.clear_log_button,
                 self.close_button,
             )
-            if widget.isEnabled()
+            if widget.isEnabled() and not widget.isHidden()
         ]
 
     def _build_process_pane(self) -> ProcessPanel:
