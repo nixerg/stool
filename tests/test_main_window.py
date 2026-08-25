@@ -3417,3 +3417,26 @@ def test_a_pruned_walk_returns_the_stops_it_kept(qtbot, tmp_path):
     assert victim not in stops
     assert all(not w.isHidden() and w.isEnabled() for w in stops)
     QApplication.processEvents()
+
+
+def test_unfolding_a_group_lays_the_new_rows_into_the_walk(qtbot, tmp_path):
+    """Expanding is pure view state and deliberately emits no `changed`, so
+    nothing else retakes the snapshot -- the new rows' buttons would sit outside
+    the walk until the next poll happened to land."""
+    from PySide6.QtWidgets import QApplication
+
+    window, _, key = make_window_with_process(
+        qtbot, tmp_path, [_worker_instance(1, 1.0), _worker_instance(2, 2.0)]
+    )
+    window.show()
+    qtbot.waitExposed(window)
+    qtbot.waitUntil(
+        lambda: len(window.process_panel._groups.get(key, [])) >= 2, timeout=2000
+    )
+
+    before = len(window._tab_stops)
+    window.process_panel._on_toggle_group_clicked(key)
+    QApplication.processEvents()
+
+    # The continuation row contributes its kill button straight away.
+    assert len(window._tab_stops) > before

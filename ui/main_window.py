@@ -402,6 +402,11 @@ class MainWindow(QMainWindow):
         self.process_panel.changed.connect(self._on_services_changed)
         # Same reason as the services panel: its row buttons come and go.
         self.process_panel.changed.connect(self._refresh_tab_stops)
+        # Folding a group changes the rows without changing the data, so it
+        # deliberately emits no `changed` -- but the buttons it adds and removes
+        # still belong in the walk, and nothing else would retake the snapshot
+        # until the next poll happened to land.
+        self.process_panel.rows_changed.connect(self._refresh_tab_stops)
         return self.process_panel
 
     def _restore_splitter_sizes(self, sizes: list[int] | None) -> None:

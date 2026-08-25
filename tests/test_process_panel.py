@@ -727,3 +727,22 @@ def test_the_processes_table_is_captioned(tmp_path):
     assert heading.text() == "Processes"
     layout = panel.layout()
     assert layout.indexOf(heading) < layout.indexOf(panel.table)
+
+
+def test_folding_a_group_reports_the_rows_changed_without_asking_for_a_poll(tmp_path):
+    """Two signals with different jobs: `changed` means "the data is stale, poll
+    again", which folding never is. `rows_changed` means "the row widgets moved",
+    which the window needs so its Tab walk can follow them."""
+    panel = make_panel(tmp_path)
+    panel.apply_poll({
+        WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]
+    })
+
+    polls, rows = [], []
+    panel.changed.connect(lambda: polls.append(1))
+    panel.rows_changed.connect(lambda: rows.append(1))
+
+    click_toggle(panel)
+
+    assert polls == []
+    assert rows == [1]

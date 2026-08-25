@@ -147,6 +147,11 @@ class ProcessPanel(QWidget):
     re-poll — after an add, a removal, or a kill."""
 
     changed = Signal()
+    # The visible rows changed without the data changing -- a group folded or
+    # unfolded. Separate from `changed` on purpose: it must not trigger a
+    # re-poll, but the window still has to relay its Tab walk over the row
+    # buttons that came and went.
+    rows_changed = Signal()
 
     def __init__(
         self,
@@ -652,6 +657,7 @@ class ProcessPanel(QWidget):
         else:
             self._expanded.add(source_path)
         self._render()
+        self.rows_changed.emit()
 
     def _on_reveal_clicked(self, source_path: str) -> None:
         """Open the folder holding this source's executable, file selected.
