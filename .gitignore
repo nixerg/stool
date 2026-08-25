@@ -6,3 +6,5 @@ __pycache__/
 *.log
 build/
 dist/
+# The user's live runtime config: real machine paths, rewritten by the app
+config.json
