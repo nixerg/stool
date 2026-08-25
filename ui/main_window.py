@@ -3,6 +3,8 @@ off. The services table lives in ServicesPanel; the processes table in
 ProcessPanel."""
 
 
+import logging
+
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
@@ -41,6 +43,15 @@ _DEFAULT_SPLIT_RATIO = (3, 1)
 
 # Services get the larger share: the list is usually longer, and processes are a
 # readout rather than something you act on row by row.
+_DEFAULT_TABLES_SPLIT_RATIO = (2, 1)
+
+# Space above and below the rule on the handle between the two tables. Qt lays
+# the handle out as margin, then border, then handleWidth of interior -- so the
+# same number in both places puts the line in the middle of the band, and the
+# band stays 13px tall, which is enough of a target to drag.
+_TABLES_RULE_GAP = 6
+
+_logger = logging.getLogger("service_control")
 
 
 def _view_is_editing(widget: QWidget) -> bool:
@@ -52,13 +63,6 @@ def _view_is_editing(widget: QWidget) -> bool:
             return parent.state() == QAbstractItemView.State.EditingState
         parent = parent.parentWidget()
     return False
-_DEFAULT_TABLES_SPLIT_RATIO = (2, 1)
-
-# Space above and below the rule on the handle between the two tables. Qt lays
-# the handle out as margin, then border, then handleWidth of interior -- so the
-# same number in both places puts the line in the middle of the band, and the
-# band stays 13px tall, which is enough of a target to drag.
-_TABLES_RULE_GAP = 6
 
 
 def _splitter_style(palette: QPalette) -> str:
@@ -265,20 +269,16 @@ class MainWindow(QMainWindow):
             key = event.key()
             forward = key == Qt.Key.Key_Tab
             if forward or key == Qt.Key.Key_Backtab:
-                stops = self._tab_stops
+                stops = self._live_stops()
                 if stops:
                     try:
-                        index = stops.index(QApplication.focusWidget())
-                    except ValueError:
-                        # Focus sits outside the walk (a clicked-in log view,
-                        # nothing at all): Tab enters at the top, Backtab at
-                        # the bottom.
-                        index = 0 if forward else len(stops) - 1
-                    else:
-                        # The ring wraps in both directions.
-                        index += 1 if forward else -1
-                        index %= len(stops)
-                    stops[index].setFocus()
+                        self._step_focus(stops, forward)
+                    except Exception:
+                        # A dead walk must never eat the keys silently: fall
+                        # back to Qt's own traversal and leave a trace in the
+                        # log the user can actually find.
+                        _logger.exception("keyboard walk failed; using Qt's")
+                        return super().eventFilter(obj, event)
                     return True
             if (
                 key == Qt.Key.Key_Escape
@@ -292,6 +292,38 @@ class MainWindow(QMainWindow):
                     focused.clearFocus()
                 return True
         return super().eventFilter(obj, event)
+
+    def _live_stops(self) -> list:
+        """The snapshot with dead entries dropped.
+
+        Rows a poll recreated leave the previous buttons deleted on the C++
+        side while this window still holds their wrappers; touching one raises
+        RuntimeError, and an exception escaping an event filter is swallowed
+        by Qt -- which would eat every later Tab. Probing each entry prunes
+        them and retakes the snapshot the first time one is found."""
+        live = []
+        for stop in self._tab_stops:
+            try:
+                if stop.isVisible() and stop.isEnabled():
+                    live.append(stop)
+            except RuntimeError:
+                continue
+        if len(live) != len(self._tab_stops):
+            self._refresh_tab_stops()
+        return self._tab_stops
+
+    def _step_focus(self, stops: list, forward: bool) -> None:
+        """Move focus to the neighbour of the current stop, wrapping at both
+        ends of the ring."""
+        try:
+            index = stops.index(QApplication.focusWidget())
+        except ValueError:
+            # Focus sits outside the walk (a clicked-in log view, nothing at
+            # all): Tab enters at the top, Backtab at the bottom.
+            index = 0 if forward else len(stops) - 1
+        else:
+            index = (index + (1 if forward else -1)) % len(stops)
+        stops[index].setFocus()
 
     def _refresh_tab_stops(self) -> None:
         """Snapshot the enabled controls, in on-screen order, for the walk.

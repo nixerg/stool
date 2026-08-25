@@ -657,6 +657,38 @@ def test_esc_drops_the_selection_until_the_next_tab(qtbot):
     assert QApplication.focusWidget() is first
 
 
+def test_the_walk_skips_controls_that_died_since_the_snapshot(qtbot):
+    """A poll can leave the snapshot holding wrappers whose C++ side is already
+    gone; touching one raises inside the event filter, and Qt swallows
+    exceptions from filters -- which would eat every later Tab. Dead entries
+    are pruned on the way through instead."""
+    from PySide6.QtCore import QCoreApplication, QEvent, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QPushButton
+
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    # Slip a control into the snapshot and kill its C++ side behind the
+    # window's back, the way a row rebuilt between snapshots leaves things.
+    victim = QPushButton()
+    after_stop_all = window._tab_stops.index(window.services_panel.stop_all_button) + 1
+    window._tab_stops.insert(after_stop_all, victim)
+    victim.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    window.services_panel.stop_all_button.setFocus()
+    QApplication.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_Tab)
+
+    assert QApplication.focusWidget() is window.services_panel.start_all_button
+    assert victim not in window._tab_stops
+
+
 def test_esc_still_cancels_an_open_rename_editor(qtbot):
     """The Esc handler drops selection, but inside a line edit Esc means
     "cancel this edit" and must keep doing exactly that."""
