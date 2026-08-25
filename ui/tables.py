@@ -51,6 +51,19 @@ QTableWidget::item:hover {
 }
 """
 
+# The standard push buttons the keyboard walk visits. Windows hides the focus
+# rectangle on a button the mouse focused, and never draws one for a frameless
+# control -- so a walk that is working would still be invisible. A neutral ring
+# in the same grey family as the hover tints marks whichever stop holds focus;
+# scoped to :focus only, so idle buttons keep their native look.
+CONTROL_BUTTON_STYLE = """
+QPushButton:focus:enabled {
+    border: 1px solid rgba(127, 127, 127, 170);
+    border-radius: 3px;
+    background: rgba(127, 127, 127, 40);
+}
+"""
+
 # Start width for the Status column of both control tables. Sized for the
 # services table's "Killed, waiting", the longest status either ever holds --
 # the process table only says Running or Not exist, but the two tables sit one

@@ -31,6 +31,10 @@ QPushButton:pressed:enabled {
     background: rgba(127, 127, 127, 110);
     border-radius: 4px;
 }
+QPushButton:focus:enabled {
+    background: rgba(127, 127, 127, 110);
+    border-radius: 4px;
+}
 """
 
 _FILES = {

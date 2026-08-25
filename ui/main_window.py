@@ -26,7 +26,7 @@ from controller import ServiceController
 from logger import QtLogEmitter
 from ui.process_panel import ProcessPanel
 from ui.services_panel import ServicesPanel
-from ui.tables import _shifted, section_heading
+from ui.tables import _shifted, CONTROL_BUTTON_STYLE, section_heading
 from ui.tray_icon import ServicesTrayIcon
 from worker import PollResult, PollWorker
 
@@ -52,6 +52,15 @@ _DEFAULT_TABLES_SPLIT_RATIO = (2, 1)
 _TABLES_RULE_GAP = 6
 
 _logger = logging.getLogger("service_control")
+
+# The log pane is frameless, so a focused one looks exactly like an idle one.
+# Same neutral ring family as CONTROL_BUTTON_STYLE: scoped to :focus, so the
+# document keeps its borderless look otherwise.
+_LOG_FOCUS_STYLE = """
+QPlainTextEdit:focus {
+    border: 1px solid rgba(127, 127, 127, 170);
+}
+"""
 
 
 def _view_is_editing(widget: QWidget) -> bool:
@@ -203,12 +212,17 @@ class MainWindow(QMainWindow):
         # otherwise -- the dead end the whole Tab walk used to die in.
         self.log_view.setTabChangesFocus(True)
         self.log_view.setMaximumBlockCount(_LOG_VIEW_MAX_LINES)
+        # The walk skips this viewer, but a click lands focus here: show it,
+        # or the document reads as focused-nowhere the same as every button
+        # whose ring Windows declines to draw.
+        self.log_view.setStyleSheet(_LOG_FOCUS_STYLE)
 
         # Clears the view only. The log file is the record, and a button that
         # quietly truncated it would be a trap.
         log_row = QHBoxLayout()
         self.clear_log_button = QPushButton("Clear")
         self.clear_log_button.setToolTip("Clear the log shown here; the log file is not touched")
+        self.clear_log_button.setStyleSheet(CONTROL_BUTTON_STYLE)
         self.clear_log_button.clicked.connect(self.log_view.clear)
         log_row.addWidget(self.clear_log_button)
         log_row.addStretch()

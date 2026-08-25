@@ -37,6 +37,7 @@ from config import (
 from process_manager import ProcessInfo, ProcessStatus, normalized_path
 from ui.add_process_dialog import AddProcessDialog
 from ui.tables import (
+    CONTROL_BUTTON_STYLE,
     ROW_BUTTON_GAP,
     ROW_BUTTON_SIZE,
     STATUS_COLUMN_WIDTH,
@@ -229,6 +230,9 @@ class ProcessPanel(QWidget):
         add_row = QHBoxLayout()
         self.add_process_button = QPushButton("+  Add Process")
         self.add_process_button.setToolTip("Add a running process to this list")
+        # Same visible focus ring as the services panel's buttons: the Tab
+        # walk stops here, and Windows hides mouse-initiated focus rectangles.
+        self.add_process_button.setStyleSheet(CONTROL_BUTTON_STYLE)
         self.add_process_button.clicked.connect(self._on_add_process_clicked)
         add_row.addWidget(self.add_process_button)
         add_row.addStretch()

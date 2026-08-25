@@ -34,6 +34,7 @@ from controller import ActionResult, ServiceController, WaitPhase
 from service_manager import ServiceInfo, ServiceStatus
 from ui.add_service_dialog import AddServiceDialog
 from ui.tables import (
+    CONTROL_BUTTON_STYLE,
     CONTROL_TABLE_STYLE,
     ROW_BUTTON_GAP,
     STATUS_COLUMN_WIDTH,
@@ -152,6 +153,17 @@ class ServicesPanel(QWidget):
         self.start_all_button = QPushButton("Start All")
         self.restart_all_button = QPushButton("Restart All")
         self.refresh_button = QPushButton("Refresh")
+        # Every button the Tab walk visits paints its own focus ring: Windows
+        # hides the focus rectangle on a mouse-focused button, so without this
+        # a working walk is invisible.
+        for walk_button in (
+            self.stop_all_button,
+            self.start_all_button,
+            self.restart_all_button,
+            self.refresh_button,
+            self.add_service_button,
+        ):
+            walk_button.setStyleSheet(CONTROL_BUTTON_STYLE)
         self.stop_all_button.clicked.connect(lambda: self._on_bulk_clicked("stop"))
         self.start_all_button.clicked.connect(lambda: self._on_bulk_clicked("start"))
         self.restart_all_button.clicked.connect(lambda: self._on_bulk_clicked("restart"))

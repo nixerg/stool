@@ -689,6 +689,30 @@ def test_the_walk_skips_controls_that_died_since_the_snapshot(qtbot):
     assert victim not in window._tab_stops
 
 
+def test_every_walk_stop_paints_a_visible_focus_state(qtbot):
+    """Windows hides the focus rectangle on a button the mouse focused, and the
+    row buttons are deliberately frameless -- so a walk that worked would still
+    be invisible, reading as "Tab does nothing". Every control the walk stops
+    on carries its own :focus rule instead."""
+    from ui.icons import ICON_BUTTON_STYLE
+    from ui.main_window import MainWindow
+    from ui.tables import CONTROL_BUTTON_STYLE
+
+    # Row buttons tint on focus like they do on hover; the standard controls
+    # draw a neutral ring.
+    assert ":focus" in ICON_BUTTON_STYLE
+    assert ":focus" in CONTROL_BUTTON_STYLE
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    for name in ("stop_all_button", "start_all_button", "restart_all_button",
+                 "refresh_button", "add_service_button"):
+        assert ":focus" in getattr(window.services_panel, name).styleSheet()
+    assert ":focus" in window.clear_log_button.styleSheet()
+    assert ":focus" in window.process_panel.add_process_button.styleSheet()
+    assert ":focus" in window.log_view.styleSheet()
+
+
 def test_esc_still_cancels_an_open_rename_editor(qtbot):
     """The Esc handler drops selection, but inside a line edit Esc means
     "cancel this edit" and must keep doing exactly that."""
