@@ -746,3 +746,30 @@ def test_folding_a_group_reports_the_rows_changed_without_asking_for_a_poll(tmp_
 
     assert polls == []
     assert rows == [1]
+
+
+def test_only_a_left_click_works_the_group_toggle(tmp_path):
+    """The toggle is a button in everything but construction, and every real
+    button in these tables answers the left button alone. Reading the press
+    without checking which button sent it let a right-click -- a context-menu
+    gesture -- fold the group under the pointer."""
+    from PySide6.QtTest import QTest
+
+    panel = make_panel(tmp_path)
+    panel.apply_poll({
+        WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]
+    })
+    assert panel.table.rowCount() == 1
+
+    QTest.mouseClick(
+        panel.table.viewport(),
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+        panel.group_toggle_rect(0).center(),
+    )
+
+    assert panel.table.rowCount() == 1
+
+    # The same spot under the left button still works.
+    click_toggle(panel)
+    assert panel.table.rowCount() == 2

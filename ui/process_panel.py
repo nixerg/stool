@@ -425,7 +425,9 @@ class ProcessPanel(QWidget):
             return None
         cell = self.table.visualItemRect(self.table.item(row, _NAME_COL))
         return QRect(
-            ROW_BUTTON_GAP,
+            # Measured from the cell, not the viewport: the two agree only while
+            # the name column is the leftmost one and nothing scrolls sideways.
+            cell.left() + ROW_BUTTON_GAP,
             cell.center().y() - ROW_BUTTON_SIZE // 2,
             ROW_BUTTON_SIZE,
             ROW_BUTTON_SIZE,
@@ -472,7 +474,11 @@ class ProcessPanel(QWidget):
         rect = self.group_toggle_rect(row) if row >= 0 else None
         on_toggle = rect is not None and rect.contains(position)
 
-        if t == QEvent.Type.MouseButtonPress and on_toggle:
+        if (
+            t == QEvent.Type.MouseButtonPress
+            and on_toggle
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
             self._on_toggle_group_clicked(self._rows[row][0])
             self._press_swallowed = True
             return True
