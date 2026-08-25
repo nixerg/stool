@@ -224,8 +224,15 @@ class MainWindow(QMainWindow):
         self.clear_log_button.setToolTip("Clear the log shown here; the log file is not touched")
         self.clear_log_button.setStyleSheet(CONTROL_BUTTON_STYLE)
         self.clear_log_button.clicked.connect(self.log_view.clear)
+        # The far end of the last row is where a window's exit conventionally
+        # lives. A real close -- the same path as the title bar's X and the
+        # tray's Exit -- so workers drain and the layout is written back.
+        self.close_button = QPushButton("Close")
+        self.close_button.setStyleSheet(CONTROL_BUTTON_STYLE)
+        self.close_button.clicked.connect(self.close)
         log_row.addWidget(self.clear_log_button)
         log_row.addStretch()
+        log_row.addWidget(self.close_button)
 
         # Mirrors the table pane: the buttons that act on a pane live in it, so
         # they move with it when the split is dragged.
@@ -365,6 +372,7 @@ class MainWindow(QMainWindow):
                 *process.row_action_buttons(),
                 process.add_process_button,
                 self.clear_log_button,
+                self.close_button,
             )
             if widget.isEnabled()
         ]

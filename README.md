@@ -236,8 +236,8 @@ is how you fill it again.
 Tab walks every button in the order it sits on screen: down each service row
 (kill, stop, start, restart, remove), then Add Service, then Stop All, Start
 All, Restart All and Refresh, then down the process rows the same way, Add
-Process, and Clear — and back to the first service row. Shift+Tab runs the same
-ring backwards. The walk follows the screen rather than the order widgets were
+Process, Clear and Close — and back to the first service row. Shift+Tab runs
+the same ring backwards. The walk follows the screen rather than the order widgets were
 built in, and it is retaken as services and processes come and go, so a row
 added later takes its natural place in it. Buttons that are disabled — a kill
 with no PID, Start All over an all-running list — are stepped over rather than

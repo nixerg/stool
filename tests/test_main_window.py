@@ -531,6 +531,7 @@ def test_tab_walks_every_control_in_screen_order_and_wraps(qtbot):
         services.refresh_button,
         window.process_panel.add_process_button,
         window.clear_log_button,
+        window.close_button,
     ]
     # The kill buttons sit first in each row but stay disabled until their poll
     # reports a PID; traversal skips disabled widgets, so the reachable walk is
@@ -578,6 +579,7 @@ def test_process_rows_walk_between_add_service_and_add_process(qtbot, tmp_path):
         *process.row_action_buttons(),
         process.add_process_button,
         window.clear_log_button,
+        window.close_button,
     ]
     expected = [w for w in expected if w.isEnabled()]
     expected[0].setFocus()
@@ -712,6 +714,31 @@ def test_every_walk_stop_paints_a_visible_focus_state(qtbot):
     assert ":focus" in window.clear_log_button.styleSheet()
     assert ":focus" in window.process_panel.add_process_button.styleSheet()
     assert ":focus" in window.log_view.styleSheet()
+
+
+def test_the_close_button_sits_in_the_bottom_right_and_closes(qtbot):
+    """The far end of the last row is where a window's exit conventionally
+    lives, and clicking it is a real close -- the same path as the title bar's
+    X -- not a hide."""
+    from PySide6.QtCore import QPoint
+
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    clear = window.clear_log_button
+    close = window.close_button
+    assert close.isVisible()
+    # Same row as Clear, strictly to its right: the bottom right corner.
+    assert close.mapTo(window, QPoint(0, 0)).y() == clear.mapTo(window, QPoint(0, 0)).y()
+    assert close.mapTo(window, QPoint(0, 0)).x() > clear.mapTo(window, QPoint(0, 0)).x()
+
+    window.close_button.click()
+    assert not window.isVisible()
+    assert window._tab_stops[-1] is close
 
 
 def test_esc_still_cancels_an_open_rename_editor(qtbot):
