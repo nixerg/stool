@@ -3440,3 +3440,34 @@ def test_unfolding_a_group_lays_the_new_rows_into_the_walk(qtbot, tmp_path):
 
     # The continuation row contributes its kill button straight away.
     assert len(window._tab_stops) > before
+
+
+def test_a_lone_service_is_counted_in_the_singular_everywhere(qtbot, monkeypatch, caplog):
+    """The dialog picked its noun off the total and the log line hardcoded the
+    plural, so a one-service list was confirmed as "1 service" and then written
+    down as "1 services"."""
+    import logging
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from ui.main_window import MainWindow
+
+    asked = {}
+
+    def remember_text(parent, title, text, *args, **kwargs):
+        asked["text"] = text
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(remember_text))
+
+    controller = StubController()
+    window = MainWindow(make_app_config([("Spooler", "Print Spooler")]), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_statuses(window.services_panel, {"Spooler": ServiceStatus.RUNNING})
+
+    with caplog.at_level(logging.INFO, logger="service_control"):
+        window.services_panel.stop_all_button.click()
+        qtbot.waitUntil(lambda: controller.stop_all_calls == [["Spooler"]], timeout=2000)
+
+    assert asked["text"] == "This will stop 1 service. Continue?"
+    assert "--- Stop All: 1 service ---" in [r.message for r in caplog.records]

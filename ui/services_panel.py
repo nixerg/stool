@@ -740,7 +740,7 @@ class ServicesPanel(QWidget):
         # The log is a running stream from several services at once; marking both
         # ends of a bulk run is what makes its lines findable as a block.
         self._bulk_label = _BULK_LABELS[action]
-        self._logger.info(f"--- {self._bulk_label}: {scope} services ---")
+        self._logger.info(f"--- {self._bulk_label}: {scope} {noun} ---")
 
         for row in (self._row_of(svc.name) for svc in targets):
             if row is None:
