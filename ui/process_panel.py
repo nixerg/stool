@@ -39,6 +39,7 @@ from process_manager import ProcessInfo, ProcessStatus, normalized_path
 from ui.add_process_dialog import AddProcessDialog
 from ui.tables import (
     CONTROL_BUTTON_STYLE,
+    close_open_editor,
     LampDelegate,
     LAMP_COLUMN_WIDTH,
     ROW_BUTTON_GAP,
@@ -297,9 +298,14 @@ class ProcessPanel(QWidget):
         button only: no PID readout (the kill button keeps its cell), no folder
         or trash buttons, and none of the chrome -- Add Process and the column
         headings. Grouping is untouched: the painted instance count still folds
-        and unfolds on a click, exactly as in the full form."""
+        and unfolds on a click, exactly as in the full form. Renaming does not
+        come along: the small window has nothing to type into."""
         if compact == self._compact:
             return
+
+        # Before anything moves: a rename box open right now belongs to the form
+        # being left, and the table underneath is about to stop accepting edits.
+        close_open_editor(self.table)
 
         if compact:
             # The user may have dragged these; give them back verbatim later.
@@ -616,7 +622,10 @@ class ProcessPanel(QWidget):
         name_item.setText(proc.display_name if first else "")
         name_item.setToolTip(proc.path if first else "")
         flags = name_item.flags()
-        if first:
+        # The group's first row owns the name, so it owns the rename -- but not
+        # in the compact window, which is a glance-and-act surface with nothing
+        # to type into.
+        if first and not self._compact:
             name_item.setFlags(flags | Qt.ItemFlag.ItemIsEditable)
         else:
             name_item.setFlags(flags & ~Qt.ItemFlag.ItemIsEditable)

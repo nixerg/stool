@@ -37,7 +37,8 @@ switches back.
 
 There is no Add Service, Add Process, Refresh or Clear button here, no refresh
 age readout, no log and no captions — the two lists name themselves; the ✕ at
-the top right is the way out.
+the top right is the way out. Names are read-only here too: renaming is a
+full-window job, so a double-click on one does nothing.
 
 The lamp replaces the status word: a round dot drawn in the status colour —
 green running, red stopped, grey unknown or not installed — at its own fixed
@@ -265,6 +266,11 @@ affects which service is started or stopped.
 
 The new name is written straight back to the config file, as `display_name`. An
 empty name is not accepted: the row reverts to the name it had.
+
+Renaming belongs to the full window. In the small window neither list accepts
+it — a double-click on a name there does nothing, and a rename box left open
+when you switch closes without committing what was typed in it. Switch back to
+Full view to rename.
 
 ## Removing services from the app
 

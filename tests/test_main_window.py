@@ -4064,6 +4064,88 @@ def test_compact_lamps_are_painted_discs_of_a_fixed_size(qtbot):
     assert not isinstance(delegate, LampDelegate)
 
 
+def test_the_small_window_does_not_rename(qtbot, tmp_path):
+    """A name is the one thing these lists let you change, and the compact
+    window is a glance-and-act surface -- rows of lamps and buttons, no chrome,
+    nothing to type into. Neither table's names are editable while it is up,
+    and both are again the moment the full form comes back."""
+    from PySide6.QtCore import Qt
+
+    from ui.process_panel import _NAME_COL as _P_NAME_COL
+    from ui.services_panel import _NAME_COL as _S_NAME_COL
+
+    window, _, _ = make_window_with_process(qtbot, tmp_path, [_worker_instance(4812)])
+    qtbot.waitUntil(
+        lambda: window.process_panel.table.item(0, _PROCESS_STATUS_COL).text() == "Running",
+        timeout=2000,
+    )
+    service = window.services_panel.table.item(0, _S_NAME_COL)
+    process = window.process_panel.table.item(0, _P_NAME_COL)
+    assert service.flags() & Qt.ItemFlag.ItemIsEditable
+    assert process.flags() & Qt.ItemFlag.ItemIsEditable
+
+    window.compact_button.click()
+
+    assert not (service.flags() & Qt.ItemFlag.ItemIsEditable)
+    assert not (process.flags() & Qt.ItemFlag.ItemIsEditable)
+
+    window.full_view_button.click()
+
+    assert service.flags() & Qt.ItemFlag.ItemIsEditable
+    assert process.flags() & Qt.ItemFlag.ItemIsEditable
+
+
+def test_a_double_click_in_the_small_window_opens_no_editor(qtbot, tmp_path):
+    """The flag is the mechanism; this is the behaviour it exists for. The
+    gesture that renames in the full form does nothing at all down here."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLineEdit
+
+    from ui.services_panel import _NAME_COL as _S_NAME_COL
+
+    window = make_compact_window(qtbot)
+    window.show()
+    qtbot.waitExposed(window)
+
+    table = window.services_panel.table
+    cell = table.visualItemRect(table.item(0, _S_NAME_COL))
+    pos = QPoint(cell.left() + 8, cell.center().y())
+    # A real double click is two clicks: press, release, then the double click.
+    QTest.mousePress(table.viewport(), Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier, pos)
+    QTest.mouseRelease(table.viewport(), Qt.MouseButton.LeftButton,
+                       Qt.KeyboardModifier.NoModifier, pos)
+    QTest.mouseDClick(table.viewport(), Qt.MouseButton.LeftButton,
+                      Qt.KeyboardModifier.NoModifier, pos)
+
+    assert table.findChild(QLineEdit) is None
+
+
+def test_switching_to_compact_takes_an_open_rename_box_with_it(qtbot):
+    """A rename left open when the switch happens must not ride down into the
+    small window: the editor is a full-form control, and one floating over a
+    lamp row -- on a table that no longer accepts edits -- would be a box with
+    nothing to commit to."""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QLineEdit
+
+    from ui.services_panel import _NAME_COL as _S_NAME_COL
+
+    window = make_compact_window(qtbot)
+    window.full_view_button.click()
+    table = window.services_panel.table
+    table.editItem(table.item(0, _S_NAME_COL))
+    assert table.findChild(QLineEdit) is not None
+
+    window.compact_button.click()
+
+    # A closed editor dies by deleteLater, so it is still findable until the
+    # queue is drained -- reap before asserting absence.
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert table.findChild(QLineEdit) is None
+
+
 def test_a_lamp_is_painted_on_its_cell_not_instead_of_it(qtbot):
     """The disc goes on top of the cell's own background, not in place of it.
 

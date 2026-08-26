@@ -4,11 +4,15 @@ chrome that frames them."""
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPalette
 from PySide6.QtWidgets import (
+    QAbstractItemDelegate,
+    QAbstractItemView,
     QPushButton,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QStyle,
     QStyledItemDelegate,
+    QTableWidget,
 )
 
 from ui.icons import ICON_BUTTON_STYLE, line_icon
@@ -92,6 +96,20 @@ class LampDelegate(QStyledItemDelegate):
         center = option.rect.center()
         painter.drawEllipse(center, LAMP_DOT_SIZE / 2, LAMP_DOT_SIZE / 2)
         painter.restore()
+
+
+def close_open_editor(table: QTableWidget) -> None:
+    """Drop a rename box left open on `table`.
+
+    Clearing an item's ItemIsEditable stops the *next* edit, not one already
+    open: the editor is a live widget sitting over the cell, and Qt leaves it
+    there until something closes it. Reverted rather than committed -- switching
+    the window's form is not a way to confirm a half-typed name."""
+    if table.state() != QAbstractItemView.State.EditingState:
+        return
+    editor = table.findChild(QLineEdit)
+    if editor is not None:
+        table.closeEditor(editor, QAbstractItemDelegate.EndEditHint.RevertModelCache)
 
 
 def dimmed_color(color: QColor) -> QColor:

@@ -36,6 +36,7 @@ from ui.add_service_dialog import AddServiceDialog
 from ui.tables import (
     CONTROL_BUTTON_STYLE,
     CONTROL_TABLE_STYLE,
+    close_open_editor,
     LampDelegate,
     LAMP_COLUMN_WIDTH,
     ROW_BUTTON_GAP,
@@ -291,6 +292,10 @@ class ServicesPanel(QWidget):
         if compact == self._compact:
             return
 
+        # Before anything moves: a rename box open right now belongs to the form
+        # being left, and the table underneath is about to stop accepting edits.
+        close_open_editor(self.table)
+
         if compact:
             # The user may have dragged these; give them back verbatim later.
             self._full_column_widths = {
@@ -339,6 +344,14 @@ class ServicesPanel(QWidget):
             remove_button = self._remove_button(row)
             if remove_button is not None:
                 remove_button.setVisible(not compact)
+            name_item = self.table.item(row, _NAME_COL)
+            if name_item is not None:
+                # Blocked: setFlags arrives on itemChanged, which is where a
+                # real rename commits from -- unblocked it would read this as
+                # the user having retyped the name.
+                self.table.blockSignals(True)
+                self._set_name_editable(name_item, not compact)
+                self.table.blockSignals(False)
             self._render_status(row)
 
     def tick(self) -> None:
@@ -406,7 +419,10 @@ class ServicesPanel(QWidget):
         # arrives on, and there is nothing to persist here.
         self.table.blockSignals(True)
         name_item = QTableWidgetItem(svc.display_name)
-        name_item.setToolTip("Double-click to rename")
+        # A row built while the compact window is up starts read-only like the
+        # rest of them; set_compact puts the flag back on the way to the full
+        # form.
+        self._set_name_editable(name_item, not self._compact)
         self.table.setItem(row, _NAME_COL, name_item)
         status_item = QTableWidgetItem(ServiceStatus.UNKNOWN.value)
         # Only the name is the user's to change; the status is a readout.
@@ -467,6 +483,22 @@ class ServicesPanel(QWidget):
     def _kill_button(self, row: int) -> QPushButton | None:
         widget = self.table.cellWidget(row, _PID_COL)
         return None if widget is None else widget.findChild(QPushButton, "kill_button")
+
+    @staticmethod
+    def _set_name_editable(item: QTableWidgetItem, editable: bool) -> None:
+        """Whether this name can be renamed in place, and what it says on hover.
+
+        The tooltip goes with the flag: a cell that promises a double-click
+        rename it will not honour is worse than one that promises nothing.
+        Callers block the table's signals -- setFlags arrives on itemChanged,
+        the same signal a real rename commits on."""
+        flags = item.flags()
+        if editable:
+            item.setFlags(flags | Qt.ItemFlag.ItemIsEditable)
+            item.setToolTip("Double-click to rename")
+        else:
+            item.setFlags(flags & ~Qt.ItemFlag.ItemIsEditable)
+            item.setToolTip("")
 
     def _remove_button(self, row: int) -> QPushButton | None:
         widget = self.table.cellWidget(row, _REMOVE_COL)
