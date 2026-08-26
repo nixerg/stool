@@ -1,0 +1,15 @@
+# Every text file here is LF, in the index and in the working tree alike.
+#
+# The tree used to mix endings per file, and the cost was always the same: a
+# scripted edit that flipped a file's endings buried its real three-line change
+# under a whole-file rewrite, in the diff and in every later blame. Normalizing
+# once (c926954) fixed the tree; this pins it, so nothing has to be careful
+# about it again.
+#
+# text=auto lets git detect what is text; eol=lf decides what it writes out --
+# on every platform, whatever the local core.autocrlf happens to say.
+* text=auto eol=lf
+
+# The row and toolbar icons. Detection would leave them alone anyway; saying so
+# means it never has to guess.
+*.png binary
