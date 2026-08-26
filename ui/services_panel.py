@@ -36,8 +36,11 @@ from ui.add_service_dialog import AddServiceDialog
 from ui.tables import (
     CONTROL_BUTTON_STYLE,
     CONTROL_TABLE_STYLE,
+    LAMP_COLUMN_WIDTH,
     ROW_BUTTON_GAP,
+    ROW_BUTTON_SIZE,
     STATUS_COLUMN_WIDTH,
+    STATUS_DOT,
     elide_instead_of_wrapping,
     interactive_column_widths,
     make_columns_resizable,
@@ -46,6 +49,7 @@ from ui.tables import (
     row_icon_button,
     section_heading,
     set_item_text_silently,
+    dimmed_color,
     left_border_header,
 )
 from worker import ActionWaitBridge, ActionWorker
@@ -94,6 +98,10 @@ _WAIT_COLORS = {
 _KILL_TOOLTIP = "Kill this service's process"
 _KILL_NOW_TOOLTIP = "Kill now, don't wait for the timeout"
 
+# In the compact window the PID cell keeps only its kill button, so the column
+# shrinks to exactly the button and the insets either side of it.
+_COMPACT_PID_COLUMN_WIDTH = ROW_BUTTON_SIZE + 2 * ROW_BUTTON_GAP
+
 
 class ServicesPanel(QWidget):
     """Renders the services under the app's control and runs their actions."""
@@ -128,6 +136,13 @@ class ServicesPanel(QWidget):
         self._action_deadlines: dict[str, tuple[str, float]] = {}
         self._last_status: dict[str, ServiceStatus] = {}
         self._last_refresh: float | None = None
+        # The compact window renders statuses as coloured dots instead of words,
+        # hides its chrome, and flashes a dot whose action is still waiting. The
+        # widths the draggable columns had in the full form are stashed here for
+        # the trip back.
+        self._compact = False
+        self._blink_on = True
+        self._full_column_widths: dict[int, int] = {}
         self._workers: list = []  # keep strong refs so QThreads aren't GC'd mid-run
         self._logger = logging.getLogger("service_control")
 
@@ -257,8 +272,65 @@ class ServicesPanel(QWidget):
         self._last_refresh = time.monotonic()
         self._update_refresh_age()
 
+    def set_compact(self, compact: bool) -> None:
+        """Switch the panel between the full form's table and the compact one.
+
+        The compact window shows each service as name, status lamp and action
+        buttons only: no PID readout (the kill button keeps its cell), no
+        Startup column, no trash button, and none of the chrome -- Add Service,
+        the refresh age, Refresh and the bulk buttons, which the window replaces
+        with its own icon row. Everything stays wired exactly as before; only
+        what is on screen changes."""
+        if compact == self._compact:
+            return
+
+        if compact:
+            # The user may have dragged these; give them back verbatim later.
+            self._full_column_widths = {
+                _PID_COL: self.table.columnWidth(_PID_COL),
+                _STATUS_COL: self.table.columnWidth(_STATUS_COL),
+            }
+        self._compact = compact
+
+        for widget in (
+            self.add_service_button,
+            self.refresh_age_label,
+            self.refresh_button,
+            self.stop_all_button,
+            self.start_all_button,
+            self.restart_all_button,
+        ):
+            widget.setVisible(not compact)
+        self.table.horizontalHeader().setVisible(not compact)
+        self.table.setColumnHidden(_STARTUP_COL, compact)
+        self.table.setColumnHidden(_REMOVE_COL, compact)
+
+        if compact:
+            self.table.setColumnWidth(_PID_COL, _COMPACT_PID_COLUMN_WIDTH)
+            self.table.setColumnWidth(_STATUS_COL, LAMP_COLUMN_WIDTH)
+        else:
+            widths = self._full_column_widths
+            self.table.setColumnWidth(
+                _PID_COL, widths.get(_PID_COL, pid_column_width(self.table))
+            )
+            self.table.setColumnWidth(
+                _STATUS_COL, widths.get(_STATUS_COL, STATUS_COLUMN_WIDTH)
+            )
+
+        for row in range(self.table.rowCount()):
+            label = self._pid_label(row)
+            if label is not None:
+                label.setVisible(not compact)
+            remove_button = self._remove_button(row)
+            if remove_button is not None:
+                remove_button.setVisible(not compact)
+            self._render_status(row)
+
     def tick(self) -> None:
         """Once a second, from the window's tick timer."""
+        # Drives the compact lamp flash: a waiting dot alternates between its
+        # colour and a faded version of it at this rate.
+        self._blink_on = not self._blink_on
         self._update_refresh_age()
         for name in list(self._action_deadlines):
             row = self._row_of(name)
@@ -337,6 +409,8 @@ class ServicesPanel(QWidget):
         pid_layout.setContentsMargins(ROW_BUTTON_GAP, 0, ROW_BUTTON_GAP, 0)
         pid_label = QLabel("—")
         pid_label.setObjectName("pid_label")
+        # The compact window keeps only the kill button in this cell.
+        pid_label.setVisible(not self._compact)
         pid_layout.addWidget(pid_label)
         pid_layout.addStretch()
         kill_button = row_icon_button(self, "kill_button", "kill", _KILL_TOOLTIP)
@@ -378,6 +452,10 @@ class ServicesPanel(QWidget):
     def _kill_button(self, row: int) -> QPushButton | None:
         widget = self.table.cellWidget(row, _PID_COL)
         return None if widget is None else widget.findChild(QPushButton, "kill_button")
+
+    def _remove_button(self, row: int) -> QPushButton | None:
+        widget = self.table.cellWidget(row, _REMOVE_COL)
+        return None if widget is None else widget.findChild(QPushButton, "remove_button")
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         """Commit an in-place rename of a service's display name."""
@@ -504,7 +582,11 @@ class ServicesPanel(QWidget):
 
         A live wait replaces the polled status rather than decorating it: during
         the wait that follows a kill the SCM has not caught up and still answers
-        Running, which is the one thing this cell must not say."""
+        Running, which is the one thing this cell must not say.
+
+        In the compact window the word becomes a lamp -- a dot in the status's
+        colour, centred in a narrow column. A wait flashes its lamp instead of
+        counting down; the exact reading stays on the tooltip."""
         if row >= len(self._services):
             return
         item = self.table.item(row, _STATUS_COL)
@@ -516,14 +598,44 @@ class ServicesPanel(QWidget):
         if pending is not None:
             phase, deadline = pending
             remaining = max(0, int(round(deadline - time.monotonic())))
-            item.setText(f"{_WAIT_LABELS[phase]}… {remaining}s")
-            item.setForeground(_STATUS_COLORS[_WAIT_COLORS[phase]])
+            color = _STATUS_COLORS[_WAIT_COLORS[phase]]
+            if self._compact:
+                self._paint_lamp(
+                    item,
+                    color if self._blink_on else dimmed_color(color),
+                    f"{_WAIT_LABELS[phase]}… {remaining}s",
+                )
+            else:
+                item.setText(f"{_WAIT_LABELS[phase]}… {remaining}s")
+                item.setForeground(color)
+                self._paint_as_text(item)
             return
 
         status = self._last_status.get(name)
-        if status is not None:
+        if self._compact:
+            # No reading yet paints the same grey lamp it would settle into.
+            self._paint_lamp(
+                item,
+                _STATUS_COLORS[status] if status is not None else _STATUS_COLORS[ServiceStatus.UNKNOWN],
+                status.value if status is not None else ServiceStatus.UNKNOWN.value,
+            )
+        elif status is not None:
             item.setText(status.value)
             item.setForeground(_STATUS_COLORS[status])
+            self._paint_as_text(item)
+
+    def _paint_lamp(self, item: QTableWidgetItem, color: QColor, tooltip: str) -> None:
+        item.setText(STATUS_DOT)
+        item.setForeground(color)
+        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        item.setToolTip(tooltip)
+
+    @staticmethod
+    def _paint_as_text(item: QTableWidgetItem) -> None:
+        """Undo what a compact render left on the cell, so returning to the full
+        form does not inherit the lamp's centring and tooltip."""
+        item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        item.setToolTip("")
 
     def _render_pid(self, row: int, pid: int | None) -> None:
         label = self._pid_label(row)

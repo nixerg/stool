@@ -24,6 +24,30 @@ alongside the others.
 
 Under the log, **Clear** empties the view — the log file itself is never touched.
 
+## The small window
+
+**Compact**, in the bottom right corner of the full window, folds everything
+down into a small fixed-size window: the two lists only. Each service row is
+its name, a status lamp and kill/stop/start/restart buttons; each process row
+is name, lamp and kill, and groups unfold through the branch button ahead of
+the name exactly as they do in the full window. Below the lists sit Stop All /
+Start All / Restart All as icons — the same glyphs the service rows carry, with
+the same confirmations and greying rules — and **Full view** beside them
+switches back.
+
+There is no Add Service, Add Process, Refresh or Clear button here, no refresh
+age readout and no log; the ✕ at the top right is the way out.
+
+The lamp replaces the status word: green running, red stopped, grey unknown or
+not installed. While a stop or start is still waiting, the lamp flashes orange
+instead of counting down — the exact reading ("Stopping… 12s") is on hover. A
+process's lamp is green while any instance runs and grey when there is none.
+
+Which form you used last is stored in the config (`main_window.form`) and
+reopened at start — switching writes the choice through immediately. Closing
+out of a compact session saves none of the usual geometry: the full window's
+size, splitter positions and column widths stay as they were for next time.
+
 ## Requirements
 
 - Windows (uses the Windows Service Control Manager and process APIs)
@@ -56,6 +80,7 @@ re-scans the machine — cannot be mistaken for each other:
   "log_file": "service_control.log",
   "main_window": {
     "poll_interval_seconds": 2,
+    "form": "full",
     "width": 1108,
     "height": 754,
     "splitter_sizes": [375, 356],
@@ -103,6 +128,12 @@ Optional, as is every key in it.
 
 `poll_interval_seconds` is how often the table re-reads each service's status
 and PID. Defaults to 2.
+
+`form` is which of the window's two shapes was last used — `full` (the default)
+or `compact` (the small window). The app writes it the moment you switch, so
+you normally leave it alone; delete it to go back to opening full. A compact
+session writes none of the geometry below when it closes — those keys keep
+describing the full window and wait for it to come back.
 
 `width` and `height` set the window size at startup (pixels, integers, minimum
 400 each). They default to 1100x750. The app writes them back when you close the
@@ -236,7 +267,9 @@ is how you fill it again.
 Tab walks every button in the order it sits on screen: down each service row
 (kill, stop, start, restart, remove), then Add Service, then Stop All, Start
 All, Restart All and Refresh, then down the process rows the same way, Add
-Process, Clear and Close — and back to the first service row. Shift+Tab runs
+Process, Clear, Close, Compact — and back to the first service row. In the
+small window the same walk covers only what is on screen there: the rows'
+buttons, then Stop All, Start All, Restart All and Full view. Shift+Tab runs
 the same ring backwards. The walk follows the screen rather than the order widgets were
 built in, and it is retaken as services and processes come and go, so a row
 added later takes its natural place in it. Buttons that are disabled — a kill

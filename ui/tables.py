@@ -51,6 +51,21 @@ QPushButton:focus:enabled {
 # mistake. Draggable after that.
 STATUS_COLUMN_WIDTH = 110
 
+# The compact window's status cell: one dot, centred in a column this wide.
+STATUS_DOT = "\u25cf"
+LAMP_COLUMN_WIDTH = 28
+
+
+def dimmed_color(color: QColor) -> QColor:
+    """`color` faded to a faint version of itself.
+
+    The flash of a compact lamp whose action is still waiting: the off phase is
+    not another colour but the same one seen through frosted glass, so a restart
+    never reads as having changed colour mid-wait."""
+    faded = QColor(color)
+    faded.setAlpha(70)
+    return faded
+
 
 def section_heading(text: str) -> QLabel:
     """A caption naming the table under it.

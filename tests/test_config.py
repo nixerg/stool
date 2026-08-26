@@ -842,6 +842,36 @@ def test_load_config_rejects_a_non_boolean_maximized(tmp_path):
         load_config(path)
 
 
+def test_load_config_defaults_the_form_to_full_when_absent(tmp_path):
+    """Every config written before the compact window existed must keep loading,
+    and it opens the way those configs always opened: full."""
+    path = write_config(tmp_path, _minimal())
+
+    assert load_config(path).main_window.form == "full"
+
+
+def test_load_config_reads_the_form_the_session_last_used(tmp_path):
+    path = write_config(tmp_path, _minimal(main_window={"form": "compact"}))
+
+    assert load_config(path).main_window.form == "compact"
+
+
+def test_load_config_rejects_an_unknown_form(tmp_path):
+    path = write_config(tmp_path, _minimal(main_window={"form": "tiny"}))
+
+    with pytest.raises(ConfigError, match="main_window.form"):
+        load_config(path)
+
+
+def test_create_default_config_starts_in_the_full_form(tmp_path):
+    path = str(tmp_path / "config.json")
+
+    create_default_config(path)
+
+    raw = json.loads(open(path, encoding="utf-8").read())
+    assert raw["main_window"]["form"] == "full"
+
+
 def test_load_config_defaults_both_table_sections_when_absent(tmp_path):
     """Configs written before the tables had their own sections must keep
     loading; an absent section is an empty one."""
@@ -933,6 +963,7 @@ def test_create_default_config_spells_out_the_settings_it_defaults(tmp_path):
     raw = json.loads(open(path, encoding="utf-8").read())
     assert raw["main_window"] == {
         "poll_interval_seconds": 2,
+        "form": "full",
         "width": 1100,
         "height": 750,
         "maximized": False,

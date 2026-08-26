@@ -5,7 +5,7 @@ ProcessPanel."""
 
 import logging
 
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -16,17 +16,28 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 
-from config import MIN_WINDOW_DIMENSION, AppConfig, update_config_sections
+from config import (
+    MIN_WINDOW_DIMENSION,
+    AppConfig,
+    update_config_section,
+    update_config_sections,
+)
 from controller import ServiceController
 from logger import QtLogEmitter
 from ui.process_panel import ProcessPanel
 from ui.services_panel import ServicesPanel
-from ui.tables import _shifted, CONTROL_BUTTON_STYLE, section_heading
+from ui.tables import (
+    _shifted,
+    CONTROL_BUTTON_STYLE,
+    section_heading,
+    row_icon_button,
+)
 from ui.tray_icon import ServicesTrayIcon
 from worker import PollResult, PollWorker
 
@@ -50,6 +61,16 @@ _DEFAULT_TABLES_SPLIT_RATIO = (2, 1)
 # same number in both places puts the line in the middle of the band, and the
 # band stays 13px tall, which is enough of a target to drag.
 _TABLES_RULE_GAP = 6
+
+# The compact window's size, and it does not resize: a glance-and-act surface
+# whose lists scroll internally. Anything the user drags out of this would only
+# be a second geometry to remember alongside the full form's.
+_COMPACT_WIDTH = 430
+_COMPACT_HEIGHT = 600
+
+# Qt's ceiling for one widget dimension, used to lift the fixed-size compact
+# window's maximum back off on the way to the full form.
+_MAX_WIDGET_DIMENSION = 16777215
 
 _logger = logging.getLogger("service_control")
 
@@ -131,6 +152,18 @@ class MainWindow(QMainWindow):
         # at the end of _build_ui() and retaken whenever rows change.
         self._tab_stops: list = []
 
+        # Which of the window's two forms is showing, and what the full form
+        # looked like the compact one was entered -- so switching back puts it
+        # where switching away found it. Seeded from the config, which is also
+        # what decides the form the app opens in.
+        self._form = "full"
+        self._full_size = QSize(
+            app_config.main_window.width, app_config.main_window.height
+        )
+        self._full_maximized = app_config.main_window.maximized
+        self._full_splitter_sizes: list[int] | None = None
+        self._full_tables_splitter_sizes: list[int] | None = None
+
         self._build_ui()
         # Tab and Backtab inside this window are rerouted through the window's
         # own traversal (see eventFilter): delivered to the focused widget they
@@ -151,8 +184,17 @@ class MainWindow(QMainWindow):
                 panel.restore_column_widths(table_config.column_widths)
         # Applied after the sizes: width/height are the geometry a restored
         # window comes back at, and maximizing keeps them for un-maximizing.
-        if app_config.main_window.maximized:
+        # Skipped when the compact form is what was last used -- its fixed size
+        # replaces all of it for this session, and the flag stays stored for the
+        # trip back to the full form.
+        if app_config.main_window.maximized and app_config.main_window.form != "compact":
             self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+
+        # Open in whichever form was last used; "full" is the default and needs
+        # nothing here. The choice is written back the moment it is switched,
+        # not on close, so a crash cannot undo it.
+        if app_config.main_window.form == "compact":
+            self._enter_compact(persist=False)
 
         log_emitter.log_emitted.connect(self._append_log)
 
@@ -191,6 +233,11 @@ class MainWindow(QMainWindow):
         # Adds and removals change which row buttons exist, so the Tab walk is
         # relaid alongside the re-poll they trigger.
         self.services_panel.changed.connect(self._refresh_tab_stops)
+        # The compact window's bulk icons mirror the real buttons' enabled
+        # state, whose rules live inside the panel: every path that moves it
+        # announces itself through one of these two signals.
+        self.services_panel.changed.connect(self._sync_bulk_mirrors)
+        self.services_panel.progressed.connect(self._sync_bulk_mirrors)
 
         # The two tables split the top pane between them; the outer splitter
         # keeps meaning "tables above, log below", so main_window.splitter_sizes
@@ -230,9 +277,16 @@ class MainWindow(QMainWindow):
         self.close_button = QPushButton("Close")
         self.close_button.setStyleSheet(CONTROL_BUTTON_STYLE)
         self.close_button.clicked.connect(self.close)
+        # After Close, in the corner: the way down to the small window sits
+        # where the eye already goes looking for a window's controls.
+        self.compact_button = QPushButton("Compact")
+        self.compact_button.setToolTip("Switch to the small window: both lists as lamps and buttons, nothing else")
+        self.compact_button.setStyleSheet(CONTROL_BUTTON_STYLE)
+        self.compact_button.clicked.connect(self._on_compact_clicked)
         log_row.addWidget(self.clear_log_button)
         log_row.addStretch()
         log_row.addWidget(self.close_button)
+        log_row.addWidget(self.compact_button)
 
         # Mirrors the table pane: the buttons that act on a pane live in it, so
         # they move with it when the split is dragged.
@@ -260,12 +314,93 @@ class MainWindow(QMainWindow):
 
         central = QWidget()
         layout = QVBoxLayout(central)
-        layout.addWidget(self.splitter)
+        layout.setContentsMargins(0, 0, 0, 0)
+        # The two forms are pages of one stack: the full form as built above, and
+        # the compact one the panels move into when it is switched to. Only the
+        # current page's controls exist as far as the keyboard walk is concerned;
+        # a stacked-away page is hidden, which the walk already skips.
+        self.mode_stack = QStackedWidget()
+        full_page = QWidget()
+        full_layout = QVBoxLayout(full_page)
+        full_layout.setContentsMargins(0, 0, 0, 0)
+        full_layout.addWidget(self.splitter)
+        self.mode_stack.addWidget(full_page)
+        self.compact_page = self._build_compact_page()
+        self.mode_stack.addWidget(self.compact_page)
+        layout.addWidget(self.mode_stack)
         self.setCentralWidget(central)
 
         # Every control exists now, so the traversal can be laid out in screen
         # order rather than the order Qt happened to build things in.
         self._refresh_tab_stops()
+        self._sync_bulk_mirrors()
+
+    def _build_compact_page(self) -> QWidget:
+        """The small window's shell: headings for the two lists, and the bottom
+        row of bulk icons and the way back.
+
+        The panels themselves are NOT placed here -- they still belong to the
+        full form's splitters until _enter_compact() moves them, so this page is
+        built once with gaps the panels slot into."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 4, 8, 8)
+        # Slots: heading, panel, heading, panel -- the panels land on the odd
+        # indices in _enter_compact.
+        layout.addWidget(section_heading("Services"))
+        layout.addWidget(section_heading("Processes"))
+        layout.addStretch()
+
+        bulk_row = QHBoxLayout()
+        # The same glyphs the service rows carry, doing what the full form's
+        # Stop All / Start All / Restart All buttons do -- through the panel's
+        # public entry point, so every guard those buttons carry applies.
+        self.stop_all_mirror_button = row_icon_button(self, "bulk_stop_button", "stop", "Stop All")
+        self.start_all_mirror_button = row_icon_button(self, "bulk_start_button", "start", "Start All")
+        self.restart_all_mirror_button = row_icon_button(
+            self, "bulk_restart_button", "restart", "Restart All"
+        )
+        for action, button in (
+            ("stop", self.stop_all_mirror_button),
+            ("start", self.start_all_mirror_button),
+            ("restart", self.restart_all_mirror_button),
+        ):
+            button.clicked.connect(lambda _, a=action: self._on_bulk_mirror_clicked(a))
+            bulk_row.addWidget(button)
+        bulk_row.addStretch()
+
+        self.full_view_button = QPushButton("Full view")
+        self.full_view_button.setToolTip("Switch back to the full window")
+        self.full_view_button.setStyleSheet(CONTROL_BUTTON_STYLE)
+        self.full_view_button.clicked.connect(self._on_full_view_clicked)
+        bulk_row.addWidget(self.full_view_button)
+
+        layout.addLayout(bulk_row)
+        return page
+
+    def _on_compact_clicked(self) -> None:
+        self._enter_compact()
+
+    def _on_full_view_clicked(self) -> None:
+        self._leave_compact()
+
+    def _on_bulk_mirror_clicked(self, action: str) -> None:
+        self.services_panel.request_bulk_action(action)
+        # request_bulk_action runs the confirmation dialog first; only after it
+        # comes back do the real buttons grey out. One sync here catches that
+        # without waiting for the run's first progress signal.
+        self._sync_bulk_mirrors()
+
+    def _sync_bulk_mirrors(self) -> None:
+        """Copy the real bulk buttons' enabled state onto the compact window's
+        icon stand-ins, which sit outside the panel that owns the rules."""
+        panel = self.services_panel
+        for mirror, source in (
+            (self.stop_all_mirror_button, panel.stop_all_button),
+            (self.start_all_mirror_button, panel.start_all_button),
+            (self.restart_all_mirror_button, panel.restart_all_button),
+        ):
+            mirror.setEnabled(source.isEnabled())
 
     def eventFilter(self, obj, event) -> bool:
         """Own Tab, Backtab and Esc for this window.
@@ -323,13 +458,19 @@ class MainWindow(QMainWindow):
         by Qt -- which would eat every later Tab. Probing each entry prunes
         them and retakes the snapshot the first time one is found.
 
-        isHidden() rather than isVisible(): the two differ for a control whose
-        window has not been shown yet, where isVisible() is False for every
-        widget and would report the entire walk as dead."""
+        isVisibleTo(self) rather than isVisible(): plain isVisible() is False
+        for every widget whose window has not been shown yet, which would
+        report the entire walk as dead on the first snapshot."""
         live = []
         for stop in self._tab_stops:
             try:
-                if not stop.isHidden() and stop.isEnabled():
+                # And not isHidden(): a control on the stacked-away form's page
+                # is not hidden itself -- its page is -- so isHidden() would
+                # leave the inactive form's controls in the walk, where
+                # setFocus() silently does nothing and the walk stalls for
+                # good. isVisibleTo answers "visible if the window were shown",
+                # which covers the page switch and the pre-show snapshot alike.
+                if stop.isVisibleTo(self) and stop.isEnabled():
                     live.append(stop)
             except RuntimeError:
                 continue
@@ -370,7 +511,9 @@ class MainWindow(QMainWindow):
         row inside an expanded process group hides its source buttons without
         disabling them, and setFocus() on a hidden widget silently does nothing
         -- so taking one as a stop would move the index, leave focus where it
-        was, and stall the walk there for good."""
+        was, and stall the walk there for good. Visibility is judged with
+        isVisibleTo(this window), so controls on whichever form is stacked away
+        are skipped too: they are not hidden themselves, only their page is."""
         services = self.services_panel
         process = self.process_panel
         self._tab_stops = [
@@ -386,8 +529,13 @@ class MainWindow(QMainWindow):
                 process.add_process_button,
                 self.clear_log_button,
                 self.close_button,
+                self.compact_button,
+                self.stop_all_mirror_button,
+                self.start_all_mirror_button,
+                self.restart_all_mirror_button,
+                self.full_view_button,
             )
-            if widget.isEnabled() and not widget.isHidden()
+            if widget.isVisibleTo(self) and widget.isEnabled()
         ]
 
     def _build_process_pane(self) -> ProcessPanel:
@@ -408,6 +556,125 @@ class MainWindow(QMainWindow):
         # until the next poll happened to land.
         self.process_panel.rows_changed.connect(self._refresh_tab_stops)
         return self.process_panel
+
+    # -- switching forms --
+
+    @staticmethod
+    def _valid_splitter_sizes(splitter: QSplitter) -> list[int] | None:
+        """The splitter's current pane sizes, unless any pane measures zero --
+        a window closed before it was ever laid out reports those, and they
+        would restore as nonsense."""
+        sizes = list(splitter.sizes())
+        if len(sizes) == 2 and all(size > 0 for size in sizes):
+            return sizes
+        return None
+
+    def _enter_compact(self, persist: bool = True) -> None:
+        """Fold the window down to its compact form.
+
+        The two panels move out of the full form's splitters and into the
+        compact page's slots -- the same live panels, so polls, actions, waits
+        and busy states carry straight across -- the window takes its fixed
+        compact size, and what the full form looked like is remembered for the
+        way back."""
+        if self._form == "compact":
+            return
+
+        focused = QApplication.focusWidget()
+        if focused is not None:
+            focused.clearFocus()
+
+        if self.isVisible():
+            # Only a shown window can answer these: the startup path enters the
+            # compact form before show(), where isMaximized() is always False
+            # and would clobber the maximized intent seeded from the config --
+            # which must survive until the full form comes back.
+            if self.isMaximized() or self.isFullScreen():
+                # Both come back as maximized; a full-screen session is rare
+                # enough that maximizing is a fine place to land.
+                self._full_maximized = True
+            else:
+                self._full_maximized = False
+                self._full_size = self.size()
+        self._full_splitter_sizes = self._valid_splitter_sizes(self.splitter)
+        self._full_tables_splitter_sizes = self._valid_splitter_sizes(self.tables_splitter)
+
+        # Out of the splitters, into the compact page's slots: heading, panel,
+        # heading, panel.
+        self.services_panel.setParent(None)
+        self.process_panel.setParent(None)
+        layout = self.compact_page.layout()
+        layout.insertWidget(1, self.services_panel, 1)
+        layout.insertWidget(3, self.process_panel, 1)
+
+        self.services_panel.set_compact(True)
+        self.process_panel.set_compact(True)
+
+        self.mode_stack.setCurrentWidget(self.compact_page)
+        self._form = "compact"
+        # Fixed, not resizable: both lists scroll internally, and a dragged-out
+        # size would only be a second geometry to remember.
+        self.setFixedSize(_COMPACT_WIDTH, _COMPACT_HEIGHT)
+        self._sync_bulk_mirrors()
+        self._refresh_tab_stops()
+        if persist:
+            self._persist_form("compact")
+
+    def _leave_compact(self, persist: bool = True) -> None:
+        """Put the full form back exactly as the compact one found it."""
+        if self._form != "compact":
+            return
+
+        focused = QApplication.focusWidget()
+        if focused is not None:
+            focused.clearFocus()
+
+        self.services_panel.setParent(None)
+        self.process_panel.setParent(None)
+        # Same order as at construction: services above processes.
+        self.tables_splitter.addWidget(self.services_panel)
+        self.tables_splitter.addWidget(self.process_panel)
+
+        self.services_panel.set_compact(False)
+        self.process_panel.set_compact(False)
+
+        self.mode_stack.setCurrentIndex(0)
+        self._form = "full"
+        # Lift the compact size off before touching the geometry again.
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(_MAX_WIDGET_DIMENSION, _MAX_WIDGET_DIMENSION)
+        if self._full_maximized:
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+        else:
+            self.setWindowState(
+                self.windowState()
+                & ~Qt.WindowState.WindowMaximized
+                & ~Qt.WindowState.WindowFullScreen
+            )
+            self.resize(self._full_size)
+        # The splitters were emptied on the way down, so their proportions come
+        # back from what was captured -- falling back to the defaults when
+        # nothing valid was.
+        self._restore_splitter_sizes(self._full_splitter_sizes)
+        self._restore_tables_splitter_sizes(self._full_tables_splitter_sizes)
+        self._sync_bulk_mirrors()
+        self._refresh_tab_stops()
+        if persist:
+            self._persist_form("full")
+
+    def _persist_form(self, form: str) -> None:
+        """Write the form choice through now, not on close.
+
+        Switching form is a deliberate act and the config rewrite is tiny;
+        waiting for closeEvent would lose the choice to a crash."""
+        self._app_config.main_window.form = form
+        try:
+            update_config_section(self._config_path, "main_window", {"form": form})
+        except Exception as exc:
+            # As with the close-time layout write: the switch has already taken
+            # effect for this session, so say so and move on rather than
+            # blocking the switch on persistence.
+            _logger.warning("Could not save the window form: %s", exc)
 
     def _restore_splitter_sizes(self, sizes: list[int] | None) -> None:
         if sizes is not None:
@@ -499,6 +766,8 @@ class MainWindow(QMainWindow):
         # Rows appeared, grew or shrank with the readings -- the walk through
         # their buttons follows.
         self._refresh_tab_stops()
+        # A fresh reading may have crossed the line a bulk direction waits for.
+        self._sync_bulk_mirrors()
 
     # -- closing --
 
@@ -509,6 +778,14 @@ class MainWindow(QMainWindow):
 
         The tables' widths live in sections of their own (services_table,
         processes_table); everything here otherwise belongs to main_window."""
+        if self._form == "compact":
+            # Nothing measured now describes the full form: the compact window
+            # is a fixed size, and its squeezed columns' widths would overwrite
+            # exactly the geometry this exists to preserve. The form choice
+            # itself is written the moment it switches, so there is nothing of
+            # its own to save here either.
+            return {}
+
         saved = self._app_config.main_window
         main_window = {}
         sections = {}

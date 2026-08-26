@@ -35,6 +35,10 @@ class MainWindowConfig:
 
     # How often the status and PID columns are re-read.
     poll_interval_seconds: float = 2
+    # Which of the window's two forms was last used: "full" (tables, log and
+    # every control) or "compact" (the small window). The app writes it back the
+    # moment it is switched, so the next start opens the same one.
+    form: str = "full"
     width: int = 1100
     height: int = 750
     # Heights of the table pane and the log pane, written back on close.
@@ -108,6 +112,10 @@ _REQUIRED_TOP_LEVEL_FIELDS = ("kill_timeout_seconds", "log_file", "services")
 # because the window checks it before saving its own size back.
 MIN_WINDOW_DIMENSION = 400
 
+# The window forms the app can be in. The compact one is the small window: the
+# two lists as lamps and buttons, nothing else.
+WINDOW_FORMS = ("full", "compact")
+
 # The two required top-level settings have no dataclass default to borrow, so a
 # generated config needs its own starting values for them.
 _DEFAULT_KILL_TIMEOUT_SECONDS = 30
@@ -152,6 +160,17 @@ def _maximized(section: dict) -> bool:
     value = section.get("maximized", MainWindowConfig.maximized)
     if not isinstance(value, bool):
         raise ConfigError(f"Config field main_window.maximized must be a boolean, got: {value!r}")
+    return value
+
+
+def _window_form(section: dict) -> str:
+    """Which form the window opens in. Written by the app itself, but validated
+    like everything else: a hand-edited or truncated value must not reach the
+    window as garbage it would have to guess at."""
+    value = section.get("form", MainWindowConfig.form)
+    if value not in WINDOW_FORMS:
+        forms = " or ".join(repr(form) for form in WINDOW_FORMS)
+        raise ConfigError(f"Config field main_window.form must be {forms}, got: {value!r}")
     return value
 
 
@@ -231,6 +250,7 @@ def _main_window_config(raw: dict) -> MainWindowConfig:
 
     return MainWindowConfig(
         poll_interval_seconds=poll_interval,
+        form=_window_form(section),
         width=_window_dimension(section, "width", "main_window.width", MainWindowConfig.width),
         height=_window_dimension(section, "height", "main_window.height", MainWindowConfig.height),
         splitter_sizes=_splitter_sizes(section),
@@ -454,6 +474,7 @@ def create_default_config(path: str) -> None:
         "log_file": _DEFAULT_LOG_FILE,
         "main_window": {
             "poll_interval_seconds": MainWindowConfig.poll_interval_seconds,
+            "form": MainWindowConfig.form,
             "width": MainWindowConfig.width,
             "height": MainWindowConfig.height,
             "maximized": MainWindowConfig.maximized,

@@ -532,6 +532,7 @@ def test_tab_walks_every_control_in_screen_order_and_wraps(qtbot):
         window.process_panel.add_process_button,
         window.clear_log_button,
         window.close_button,
+        window.compact_button,
     ]
     # The kill buttons sit first in each row but stay disabled until their poll
     # reports a PID; traversal skips disabled widgets, so the reachable walk is
@@ -580,6 +581,7 @@ def test_process_rows_walk_between_add_service_and_add_process(qtbot, tmp_path):
         process.add_process_button,
         window.clear_log_button,
         window.close_button,
+        window.compact_button,
     ]
     expected = [w for w in expected if w.isEnabled()]
     expected[0].setFocus()
@@ -714,12 +716,19 @@ def test_every_walk_stop_paints_a_visible_focus_state(qtbot):
     assert ":focus" in window.clear_log_button.styleSheet()
     assert ":focus" in window.process_panel.add_process_button.styleSheet()
     assert ":focus" in window.log_view.styleSheet()
+    # The form switches are standard controls; the compact bulk icons are
+    # frameless row buttons, so they tint on focus like their row cousins do.
+    assert ":focus" in window.compact_button.styleSheet()
+    assert ":focus" in window.full_view_button.styleSheet()
+    for name in ("stop_all_mirror_button", "start_all_mirror_button",
+                 "restart_all_mirror_button"):
+        assert getattr(window, name).styleSheet() == ICON_BUTTON_STYLE
 
 
 def test_the_close_button_sits_in_the_bottom_right_and_closes(qtbot):
     """The far end of the last row is where a window's exit conventionally
     lives, and clicking it is a real close -- the same path as the title bar's
-    X -- not a hide."""
+    X -- not a hide. The Compact button sits beside it, in the corner."""
     from PySide6.QtCore import QPoint
 
     from ui.main_window import MainWindow
@@ -738,7 +747,9 @@ def test_the_close_button_sits_in_the_bottom_right_and_closes(qtbot):
 
     window.close_button.click()
     assert not window.isVisible()
-    assert window._tab_stops[-1] is close
+    # The walk ends at the corner: Compact is the last stop, Close before it.
+    assert window._tab_stops[-1] is window.compact_button
+    assert window._tab_stops[-2] is close
 
 
 def test_esc_still_cancels_an_open_rename_editor(qtbot):
@@ -3471,3 +3482,460 @@ def test_a_lone_service_is_counted_in_the_singular_everywhere(qtbot, monkeypatch
 
     assert asked["text"] == "This will stop 1 service. Continue?"
     assert "--- Stop All: 1 service ---" in [r.message for r in caplog.records]
+
+
+# -- the compact window form --
+
+
+def make_compact_window(qtbot, controller=None, config_path="config.json"):
+    """A window switched to the compact form, the way a user gets there."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(
+        make_app_config(), controller or StubController(), QtLogEmitter(), config_path
+    )
+    qtbot.addWidget(window)
+    window.compact_button.click()
+    return window
+
+
+def land_poll(qtbot, window, statuses):
+    """Feed one poll through the window's real landing path.
+
+    The compact bulk icons mirror the real buttons' enabled state, and that
+    mirror is synced when a poll lands -- so the tests must land polls the way
+    the window does, not straight onto the panel."""
+    window._on_poll_finished(
+        window._action_epoch,
+        PollResult(
+            services={
+                name: ServiceInfo(name, status, 1 if status is ServiceStatus.RUNNING else None)
+                for name, status in statuses.items()
+            },
+            processes=None,
+        ),
+    )
+    QApplication.processEvents()
+
+
+def test_switching_to_compact_hides_everything_the_small_window_omits(qtbot, tmp_path):
+    """The small window is both lists as lamps and buttons and nothing else:
+    no Add Service / Add Process, no Refresh or its age readout, no log, no
+    Clear/Close -- the title bar's X is the way out."""
+    window, _, _ = make_window_with_process(qtbot, tmp_path, [_worker_instance(4812)])
+    qtbot.waitUntil(
+        lambda: window.process_panel.table.item(0, _PROCESS_STATUS_COL).text() == "Running",
+        timeout=2000,
+    )
+
+    window.compact_button.click()
+
+    assert window._form == "compact"
+    for widget in (
+        window.log_view,
+        window.clear_log_button,
+        window.close_button,
+        window.compact_button,
+        window.services_panel.add_service_button,
+        window.services_panel.refresh_age_label,
+        window.services_panel.refresh_button,
+        window.services_panel.stop_all_button,
+        window.services_panel.start_all_button,
+        window.services_panel.restart_all_button,
+        window.process_panel.add_process_button,
+    ):
+        assert not widget.isVisibleTo(window), widget.text()
+
+    # The row-level things the small window leaves out: the trash buttons, the
+    # folder button and the PID readouts.
+    from ui.process_panel import _ACTIONS_COL as _P_ACTIONS_COL
+    from ui.process_panel import _REMOVE_COL as _P_REMOVE_COL
+
+    assert not remove_button(window, 0).isVisibleTo(window)
+    reveal = window.process_panel.table.cellWidget(0, _P_ACTIONS_COL).findChild(
+        object, "reveal_button"
+    )
+    process_remove = window.process_panel.table.cellWidget(0, _P_REMOVE_COL).findChild(
+        object, "remove_button"
+    )
+    assert not reveal.isVisibleTo(window)
+    assert not process_remove.isVisibleTo(window)
+    assert not pid_label(window, 0).isVisibleTo(window)
+
+    # What the small window is for: both lists, their lamps' rows, the bulk
+    # icons and the way back.
+    for widget in (
+        window.services_panel.table,
+        window.process_panel.table,
+        window.stop_all_mirror_button,
+        window.start_all_mirror_button,
+        window.restart_all_mirror_button,
+        window.full_view_button,
+    ):
+        assert widget.isVisibleTo(window)
+
+
+def test_the_compact_window_is_fixed_at_its_size(qtbot):
+    from PySide6.QtWidgets import QApplication
+
+    from ui.main_window import _COMPACT_HEIGHT, _COMPACT_WIDTH
+
+    window = make_compact_window(qtbot)
+
+    assert (window.width(), window.height()) == (_COMPACT_WIDTH, _COMPACT_HEIGHT)
+    assert (window.minimumWidth(), window.minimumHeight()) == (
+        window.maximumWidth(),
+        window.maximumHeight(),
+    ) == (_COMPACT_WIDTH, _COMPACT_HEIGHT)
+
+    # Back out and the ceiling lifts with the form: the full window resizes.
+    window.full_view_button.click()
+    QApplication.processEvents()
+    assert window.maximumHeight() > 60000
+    assert window._form == "full"
+
+
+def test_compact_service_rows_are_name_lamp_and_buttons(qtbot):
+    """The lamp is the status: one dot in the status colour, centred, with the
+    word it stands for on hover. The kill button keeps its cell even though the
+    PID number itself is gone."""
+    from PySide6.QtCore import Qt
+
+    from ui.main_window import MainWindow
+    from ui.services_panel import STATUS_DOT, _STATUS_COLORS
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_statuses(window.services_panel, {
+        "Spooler": ServiceStatus.RUNNING,
+        "MyCustomSvc": ServiceStatus.STOPPED,
+    })
+    window.compact_button.click()
+
+    panel = window.services_panel
+    running = panel.table.item(0, _SERVICE_STATUS_COL)
+    stopped = panel.table.item(1, _SERVICE_STATUS_COL)
+
+    assert running.text() == STATUS_DOT
+    assert stopped.text() == STATUS_DOT
+    assert running.foreground().color() == _STATUS_COLORS[ServiceStatus.RUNNING]
+    assert stopped.foreground().color() == _STATUS_COLORS[ServiceStatus.STOPPED]
+    assert running.textAlignment() == Qt.AlignmentFlag.AlignCenter
+    assert running.toolTip() == "Running"
+    assert stopped.toolTip() == "Stopped"
+
+    # The kill button follows the PID even with the number hidden: live on the
+    # running row, dead on the stopped one.
+    assert kill_button(window, 0).isEnabled()
+    assert not kill_button(window, 1).isEnabled()
+
+
+def test_switching_back_restores_the_status_words(qtbot):
+    from PySide6.QtCore import Qt
+
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_statuses(window.services_panel, {"Spooler": ServiceStatus.RUNNING})
+    window.compact_button.click()
+    window.full_view_button.click()
+
+    item = window.services_panel.table.item(0, _SERVICE_STATUS_COL)
+    assert item.text() == "Running"
+    assert item.toolTip() == ""
+    assert item.textAlignment() == (
+        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+    )
+
+
+def test_switching_back_restores_the_geometry_it_left(qtbot):
+    """The full form comes back the size and shape it left in: its own geometry
+    is what the config preserves, so the trip down to compact must not bend it."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.resize(900, 650)
+    window.show()
+    qtbot.waitExposed(window)
+    window.splitter.setSizes([400, 250])
+    window.tables_splitter.setSizes([300, 150])
+    outer_before = list(window.splitter.sizes())
+    tables_before = list(window.tables_splitter.sizes())
+
+    window.compact_button.click()
+    window.full_view_button.click()
+
+    assert (window.width(), window.height()) == (900, 650)
+    assert list(window.splitter.sizes()) == outer_before
+    assert list(window.tables_splitter.sizes()) == tables_before
+
+
+def test_bulk_icons_run_the_same_confirmed_actions(qtbot, monkeypatch):
+    """The compact window's Stop All is the full form's Stop All: same
+    confirmation, same guards, same call."""
+    from ui.main_window import MainWindow
+
+    confirm(monkeypatch)
+    controller = StubController()
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_statuses(window.services_panel, {
+        "Spooler": ServiceStatus.RUNNING,
+        "MyCustomSvc": ServiceStatus.STOPPED,
+    })
+    window.compact_button.click()
+
+    window.stop_all_mirror_button.click()
+    qtbot.waitUntil(lambda: bool(controller.stop_all_calls), timeout=2000)
+
+    # Stop All skips the already-stopped service.
+    assert controller.stop_all_calls == [["Spooler"]]
+
+
+def test_a_declined_confirmation_from_a_mirror_does_nothing(qtbot, monkeypatch):
+    confirm(monkeypatch, answer=False)
+    controller = StubController()
+    window = make_compact_window(qtbot, controller)
+
+    window.start_all_mirror_button.click()
+    QApplication.processEvents()
+
+    assert controller.start_all_calls == []
+
+
+def test_the_bulk_mirrors_grey_out_with_the_full_forms_buttons(qtbot):
+    """The icons sit outside the panel that owns the greying rules, so they copy
+    its state every time a poll lands: Start All has nothing to do over an
+    all-running list, Stop All over an all-stopped one."""
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    land_poll(qtbot, window, {"Spooler": ServiceStatus.RUNNING, "MyCustomSvc": ServiceStatus.RUNNING})
+    window.compact_button.click()
+
+    assert not window.start_all_mirror_button.isEnabled()
+    assert window.stop_all_mirror_button.isEnabled()
+    assert window.restart_all_mirror_button.isEnabled()
+
+    land_poll(qtbot, window, {"Spooler": ServiceStatus.STOPPED, "MyCustomSvc": ServiceStatus.STOPPED})
+
+    assert not window.stop_all_mirror_button.isEnabled()
+    assert window.start_all_mirror_button.isEnabled()
+
+
+def test_switching_writes_the_form_choice_through_at_once(qtbot, tmp_path):
+    """The choice survives a crash, so it is written the moment it switches --
+    not parked until closeEvent like the rest of the layout."""
+    import json
+
+    from ui.main_window import MainWindow
+
+    config_path = write_config_file(tmp_path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+
+    window.compact_button.click()
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert saved["main_window"]["form"] == "compact"
+
+    window.full_view_button.click()
+    saved = json.loads(open(config_path, encoding="utf-8").read())
+    assert saved["main_window"]["form"] == "full"
+
+
+def test_a_session_saved_as_compact_reopens_compact(qtbot):
+    from ui.main_window import MainWindow, _COMPACT_HEIGHT, _COMPACT_WIDTH
+
+    app_config = make_app_config()
+    app_config.main_window.form = "compact"
+    window = MainWindow(app_config, StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert window._form == "compact"
+    assert not window.log_view.isVisibleTo(window)
+    assert (window.width(), window.height()) == (_COMPACT_WIDTH, _COMPACT_HEIGHT)
+
+
+def test_maximized_waits_for_the_full_form_to_come_back(qtbot):
+    """The stored maximized flag belongs to the full form; the compact window is
+    fixed-size and opens un-maximized, but honours the flag on the way back."""
+    from ui.main_window import MainWindow
+
+    app_config = make_app_config()
+    app_config.main_window.form = "compact"
+    app_config.main_window.maximized = True
+    window = MainWindow(app_config, StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    assert not window.isMaximized()
+
+    window.show()
+    qtbot.waitExposed(window)
+    window.full_view_button.click()
+    qtbot.waitUntil(lambda: window.isMaximized(), timeout=2000)
+
+
+def test_closing_in_compact_keeps_the_saved_full_form_geometry(qtbot, tmp_path):
+    """The compact window's own size would clobber exactly what the close-time
+    write exists to preserve, so a compact session writes nothing at close."""
+    import json
+
+    from ui.main_window import MainWindow
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "kill_timeout_seconds": 30,
+        "log_file": "unused.log",
+        "main_window": {
+            "width": 1100,
+            "height": 750,
+            "splitter_sizes": [500, 200],
+        },
+        "services": [{"name": name} for name in ("Spooler", "MyCustomSvc")],
+    }))
+    config_path = str(path)
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter(), config_path)
+    qtbot.addWidget(window)
+
+    window.compact_button.click()
+    before = json.loads(open(config_path, encoding="utf-8").read())
+    window.close()
+    after = json.loads(open(config_path, encoding="utf-8").read())
+
+    assert after["main_window"]["width"] == before["main_window"]["width"] == 1100
+    assert after["main_window"]["height"] == before["main_window"]["height"] == 750
+    assert after["main_window"]["splitter_sizes"] == [500, 200]
+    assert after["main_window"]["form"] == "compact"
+
+
+def test_a_waiting_lamp_flashes_until_its_action_settles(qtbot):
+    """Mid-wait there is no countdown in the compact window: the lamp flashes
+    between its target colour and a faded version of it, and settles to the
+    plain colour of the state the action reached."""
+    from ui.main_window import MainWindow
+    from ui.services_panel import STATUS_DOT, _STATUS_COLORS
+
+    controller = WaitingController(seconds=30)
+    window = MainWindow(make_app_config(), controller, QtLogEmitter())
+    qtbot.addWidget(window)
+
+    stop_button = window.services_panel.table.cellWidget(0, _ACTIONS_COL).findChild(
+        object, "stop_button"
+    )
+    stop_button.click()
+    qtbot.waitUntil(
+        lambda: window.services_panel.table.item(0, _SERVICE_STATUS_COL).text().startswith(
+            "Stopping…"
+        ),
+        timeout=5000,
+    )
+
+    window.compact_button.click()
+    panel = window.services_panel
+    item = panel.table.item(0, _SERVICE_STATUS_COL)
+    assert item.text() == STATUS_DOT
+
+    bright_then = item.foreground().color()
+    panel.tick()  # the flash phase flips once a second, off the window's tick
+    dimmed_now = item.foreground().color()
+
+    bright, dim = sorted(
+        (bright_then, dimmed_now), key=lambda color: color.alpha(), reverse=True
+    )
+    assert bright.alpha() == 255
+    assert dim.alpha() < 255
+    assert bright.rgb() == _STATUS_COLORS[ServiceStatus.STOP_PENDING].rgb()
+    assert dim.rgb() == bright.rgb()
+    assert item.toolTip().startswith("Stopping…")
+
+    controller.finish.set()
+    qtbot.waitUntil(lambda: not panel._action_deadlines, timeout=5000)
+    settled = panel.table.item(0, _SERVICE_STATUS_COL)
+    assert settled.text() == STATUS_DOT
+    assert settled.foreground().color() == _STATUS_COLORS[ServiceStatus.STOPPED]
+    assert settled.foreground().color().alpha() == 255
+
+
+def test_compact_process_rows_keep_grouping_and_kill_only(qtbot, tmp_path):
+    """Unfolding works exactly as in the full form; each instance row is name,
+    lamp and kill, and nothing source-level shows."""
+    from process_manager import ProcessStatus
+
+    from ui.process_panel import _ACTIONS_COL as _P_ACTIONS_COL
+    from ui.process_panel import _PID_COL as _P_PID_COL
+    from ui.process_panel import _STATUS_COL as _P_STATUS_COL
+    from ui.process_panel import STATUS_DOT
+    from ui.process_panel import _STATUS_COLORS as _PROCESS_COLORS
+
+    window, _, key = make_window_with_process(
+        qtbot, tmp_path, [_worker_instance(4812), _worker_instance(4813, create_time=1.0)]
+    )
+    qtbot.waitUntil(
+        lambda: window.process_panel.table.item(0, _P_STATUS_COL).text() == "Running",
+        timeout=2000,
+    )
+
+    window.process_panel._on_toggle_group_clicked(key)  # unfold to both instances
+    window.compact_button.click()
+    panel = window.process_panel
+
+    assert panel.table.rowCount() == 2
+    for row in range(2):
+        item = panel.table.item(row, _P_STATUS_COL)
+        assert item.text() == STATUS_DOT
+        assert item.foreground().color() == _PROCESS_COLORS[ProcessStatus.RUNNING]
+        kill = panel.table.cellWidget(row, _P_PID_COL).findChild(object, "kill_button")
+        assert kill.isVisibleTo(window) and kill.isEnabled()
+
+    reveal = panel.table.cellWidget(0, _P_ACTIONS_COL).findChild(object, "reveal_button")
+    assert not reveal.isVisibleTo(window)
+
+    # Folding again still folds, one row back.
+    panel._on_toggle_group_clicked(key)
+    assert panel.table.rowCount() == 1
+
+
+def test_the_walk_in_compact_runs_rows_mirrors_full_view(qtbot):
+    """The compact ring skips everything hidden outright -- including the whole
+    stacked-away full form's controls, which are not hidden individually but by
+    their page."""
+    from ui.main_window import MainWindow
+    from ui.services_panel import _ACTIONS_COL as _S_ACTIONS_COL
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.compact_button.click()
+
+    panel = window.services_panel
+
+    # Two service rows, each contributing stop, start and restart -- kill stays
+    # disabled until a poll reports a PID, and the trash is compact-hidden.
+    expected = [
+        button
+        for row in range(panel.table.rowCount())
+        for button in (
+            panel.table.cellWidget(row, _S_ACTIONS_COL).findChild(object, "stop_button"),
+            panel.table.cellWidget(row, _S_ACTIONS_COL).findChild(object, "start_button"),
+            panel.table.cellWidget(row, _S_ACTIONS_COL).findChild(object, "restart_button"),
+        )
+    ]
+    expected += [
+        window.stop_all_mirror_button,
+        window.start_all_mirror_button,
+        window.restart_all_mirror_button,
+        window.full_view_button,
+    ]
+
+    assert window._tab_stops == expected
+    for gone in (
+        window.services_panel.add_service_button,
+        window.services_panel.refresh_button,
+        window.clear_log_button,
+        window.close_button,
+        window.compact_button,
+        window.process_panel.add_process_button,
+    ):
+        assert gone not in window._tab_stops

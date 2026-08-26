@@ -38,9 +38,11 @@ from process_manager import ProcessInfo, ProcessStatus, normalized_path
 from ui.add_process_dialog import AddProcessDialog
 from ui.tables import (
     CONTROL_BUTTON_STYLE,
+    LAMP_COLUMN_WIDTH,
     ROW_BUTTON_GAP,
     ROW_BUTTON_SIZE,
     STATUS_COLUMN_WIDTH,
+    STATUS_DOT,
     elide_instead_of_wrapping,
     interactive_column_widths,
     make_columns_resizable,
@@ -67,6 +69,10 @@ _KILL_TOOLTIP = "Kill this process"
 _REVEAL_TOOLTIP = "Open this executable's folder in Explorer"
 _EXPAND_TOOLTIP = "Show this source's other instances"
 _COLLAPSE_TOOLTIP = "Show only the oldest instance"
+
+# In the compact window the PID cell keeps only its kill button, so the column
+# shrinks to exactly the button and the insets either side of it.
+_COMPACT_PID_COLUMN_WIDTH = ROW_BUTTON_SIZE + 2 * ROW_BUTTON_GAP
 
 # What the name cell keeps for the group toggle: gap, glyph, gap. The delegate
 # starts the name text -- and the rename editor -- this far in, on every row,
@@ -186,6 +192,11 @@ class ProcessPanel(QWidget):
         # (and any double click in between) belongs to the toggle and must not
         # reach the table as an edit attempt or a selection.
         self._press_swallowed = False
+        # The compact window renders statuses as lamps and hides its chrome; the
+        # widths the draggable columns had in the full form are stashed here for
+        # the trip back.
+        self._compact = False
+        self._full_column_widths: dict[int, int] = {}
 
         self._build_ui()
         self._render()
@@ -267,6 +278,47 @@ class ProcessPanel(QWidget):
     def restore_column_widths(self, saved: dict[str, int]) -> None:
         """Put widths saved by a previous session back on the draggable columns."""
         restore_column_widths(self.table, saved)
+
+    def set_compact(self, compact: bool) -> None:
+        """Switch the panel between the full form's table and the compact one.
+
+        The compact window shows each source as name, status lamp and kill
+        button only: no PID readout (the kill button keeps its cell), no folder
+        or trash buttons, and none of the chrome -- Add Process and the column
+        headings. Grouping is untouched: the painted branch toggle still folds
+        and unfolds, exactly as in the full form."""
+        if compact == self._compact:
+            return
+
+        if compact:
+            # The user may have dragged these; give them back verbatim later.
+            self._full_column_widths = {
+                _PID_COL: self.table.columnWidth(_PID_COL),
+                _STATUS_COL: self.table.columnWidth(_STATUS_COL),
+            }
+        self._compact = compact
+
+        self.add_process_button.setVisible(not compact)
+        self.table.horizontalHeader().setVisible(not compact)
+        self.table.setColumnHidden(_ACTIONS_COL, compact)
+        self.table.setColumnHidden(_REMOVE_COL, compact)
+
+        if compact:
+            self.table.setColumnWidth(_PID_COL, _COMPACT_PID_COLUMN_WIDTH)
+            self.table.setColumnWidth(_STATUS_COL, LAMP_COLUMN_WIDTH)
+        else:
+            widths = self._full_column_widths
+            self.table.setColumnWidth(
+                _PID_COL, widths.get(_PID_COL, pid_column_width(self.table))
+            )
+            self.table.setColumnWidth(
+                _STATUS_COL, widths.get(_STATUS_COL, STATUS_COLUMN_WIDTH)
+            )
+
+        # _refresh_row owns every visibility this mode touches -- lamps, pid
+        # labels, the source-level buttons -- so one pass over the rows lands it.
+        for row in range(self.table.rowCount()):
+            self._refresh_row(row)
 
     def row_action_buttons(self) -> list[QWidget]:
         """Per-row buttons in reading order for the window's Tab walk: kill,
@@ -526,24 +578,42 @@ class ProcessPanel(QWidget):
 
         status = ProcessStatus.RUNNING if pid is not None else ProcessStatus.NOT_EXIST
         status_item = self.table.item(row, _STATUS_COL)
-        status_item.setText(status.value)
-        status_item.setForeground(_STATUS_COLORS[status])
+        if self._compact:
+            # The compact window's lamp: a dot in the status colour, with the
+            # word it stands for on hover.
+            status_item.setText(STATUS_DOT)
+            status_item.setForeground(_STATUS_COLORS[status])
+            status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            status_item.setToolTip(status.value)
+        else:
+            status_item.setText(status.value)
+            status_item.setForeground(_STATUS_COLORS[status])
+            status_item.setTextAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            )
+            status_item.setToolTip("")
 
         pid_widget = self.table.cellWidget(row, _PID_COL)
-        pid_widget.findChild(QLabel, "pid_label").setText(str(pid) if pid is not None else "—")
+        pid_label = pid_widget.findChild(QLabel, "pid_label")
+        # The compact window keeps only the kill button in this cell.
+        pid_label.setVisible(not self._compact)
+        pid_label.setText(str(pid) if pid is not None else "—")
         kill_button = pid_widget.findChild(QPushButton, "kill_button")
         kill_button.setEnabled(pid is not None and pid not in self._busy_pids)
 
         # Hidden rather than absent on continuation rows, so a row that becomes
         # its group's first does not need its widgets rebuilt. The reveal button
         # hides with the trash: both act on the source, and one set of source
-        # controls per group is what makes the grouping legible.
+        # controls per group is what makes the grouping legible. The compact
+        # window offers neither -- its rows are name, lamp and kill.
         actions_widget = self.table.cellWidget(row, _ACTIONS_COL)
-        actions_widget.findChild(QPushButton, "reveal_button").setVisible(first)
+        actions_widget.findChild(QPushButton, "reveal_button").setVisible(
+            first and not self._compact
+        )
         remove_button = self.table.cellWidget(row, _REMOVE_COL).findChild(
             QPushButton, "remove_button"
         )
-        remove_button.setVisible(first)
+        remove_button.setVisible(first and not self._compact)
         # The name-cell toggle needs no refresh pass: the delegate reads live
         # state while painting, and every poll repaints through here.
 
