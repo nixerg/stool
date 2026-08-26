@@ -69,8 +69,10 @@ _TABLES_RULE_GAP = 6
 # _adjust_compact_height).
 _COMPACT_WIDTH = 430
 
-# A floor for that hug: an empty pair of lists still has to read as a window.
-_COMPACT_MIN_HEIGHT = 220
+# A last-resort floor for the hug: an empty pair of lists still has to read as
+# a window. Real content stands well above it -- it must never add white space
+# under short lists, which is the one thing the hug exists to prevent.
+_COMPACT_MIN_HEIGHT = 120
 
 # Headroom kept between the fitted compact height and the working screen's
 # bottom when an unfolded group would otherwise run off it.
@@ -564,7 +566,7 @@ class MainWindow(QMainWindow):
         # until the next poll happened to land. The compact window also hugs
         # its rows, so a fold or unfold re-fits its height.
         self.process_panel.rows_changed.connect(self._refresh_tab_stops)
-        self.process_panel.rows_changed.connect(self._adjust_compact_height)
+        self.process_panel.rows_changed.connect(self._request_compact_refit)
         return self.process_panel
 
     # -- switching forms --
@@ -622,10 +624,13 @@ class MainWindow(QMainWindow):
         self.mode_stack.setCurrentWidget(self.compact_page)
         self._form = "compact"
         # Fixed, not resizable -- but the height is the lists', not a constant:
-        # the window hugs its rows (see _adjust_compact_height). Row heights
-        # only answer truthfully once shown, so showEvent refines this.
+        # the window hugs its rows (see _adjust_compact_height).
         self.setFixedWidth(_COMPACT_WIDTH)
         self._adjust_compact_height()
+        # One more pass once the event loop has polished the reparented panels
+        # -- measured straight away, neither their rows nor the layout's own
+        # cached minimum are trustworthy yet.
+        self._request_compact_refit()
         self._sync_bulk_mirrors()
         self._refresh_tab_stops()
         if persist:
@@ -654,6 +659,11 @@ class MainWindow(QMainWindow):
         # Lift the compact size off before touching the geometry again.
         self.setMinimumSize(0, 0)
         self.setMaximumSize(_MAX_WIDGET_DIMENSION, _MAX_WIDGET_DIMENSION)
+        # The tables were pinned to their compact content; let them take
+        # whatever the splitters hand them again.
+        for panel in (self.services_panel, self.process_panel):
+            panel.table.setMinimumHeight(0)
+            panel.table.setMaximumHeight(_MAX_WIDGET_DIMENSION)
         if self._full_maximized:
             self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
         else:
@@ -695,18 +705,71 @@ class MainWindow(QMainWindow):
         # estimate: row heights only answer truthfully once the window exists
         # on screen. Now they do.
         if self._form == "compact":
-            self._adjust_compact_height()
+            self._request_compact_refit()
+
+    def _request_compact_refit(self) -> None:
+        """Re-fit the compact height on the next pass of the event loop.
+
+        Never adjust synchronously: called from inside a render or a toggle,
+        the tables' pins are fresh but the layouts they sit in still report
+        their cached minimum -- and the fit lands on stale numbers. One loop
+        pass later, everything is flushed."""
+        QTimer.singleShot(0, self._adjust_compact_height)
 
     def _adjust_compact_height(self) -> None:
         """Fit the compact window's height to its two lists.
 
         Collapsed content is what fits: one row per service, one per source,
         plus the bulk row -- not a constant with room to spare under short
-        lists. Unfolding a group re-fits and grows (capped by the working
-        screen, since the lists scroll from there on); so does every poll that
-        lands while the compact form shows."""
+        lists. Each table is pinned to exactly its rows' height first, so the
+        page's own minimum -- margins, spacings and all, resolved by Qt itself
+        rather than re-guessed here -- IS the window's ideal height. Guessing
+        the arithmetic by hand was tried and drifted: style-dependent spacing
+        does not show up in hints, and white space collected under the process
+        list.
+
+        Unfolding a group re-fits and grows -- up to compact_max_services /
+        compact_max_processes rows a piece, beyond which that list scrolls --
+        and nothing grows past what the working screen allows."""
         if self._form != "compact":
             return
+
+        limits = (
+            (self.services_panel, self._app_config.main_window.compact_max_services),
+            (self.process_panel, self._app_config.main_window.compact_max_processes),
+        )
+        for panel, limit in limits:
+            table = panel.table
+            content = 2 * table.frameWidth()
+            header = table.horizontalHeader()
+            if not header.isHidden():
+                content += header.height()
+            visible_rows = min(table.rowCount(), limit)
+            if table.rowCount():
+                content += visible_rows * table.rowHeight(0)
+            else:
+                content += visible_rows * table.verticalHeader().defaultSectionSize()
+            # Pinned so the page's minimum cannot be talked smaller, and so no
+            # layout stretch can hand the tables a pixel more than their rows
+            # need -- that surplus was the white space under the last rows.
+            table.setMinimumHeight(content)
+            table.setMaximumHeight(content)
+
+        # Fresh pins make every cached layout total above them stale; asked
+        # without this flush, the page still reports its previous minimum and
+        # the fit lands one step in the past.
+        for panel, _ in limits:
+            panel.layout().invalidate()
+        page_layout = self.compact_page.layout()
+        page_layout.invalidate()
+        # The central widget's own margins are part of what the height must
+        # cover -- ignoring them squeezed the bulk row into the bottom edge.
+        central_margins = self.centralWidget().layout().contentsMargins()
+        content = (
+            page_layout.totalMinimumSize().height()
+            + central_margins.top()
+            + central_margins.bottom()
+        )
 
         screen = QApplication.primaryScreen()
         ceiling = (
@@ -714,62 +777,7 @@ class MainWindow(QMainWindow):
             if screen is not None
             else _COMPACT_MIN_HEIGHT
         )
-        content = self._layout_content_height(self.compact_page.layout())
         self.setFixedHeight(max(_COMPACT_MIN_HEIGHT, min(content, ceiling)))
-
-    def _layout_content_height(self, layout) -> int:
-        """The pixel height `layout` needs given what is visible in it.
-
-        Measured rather than hinted where it matters: the tables are scroll
-        areas whose sizeHint says nothing about their rows, so their height is
-        summed from the rows themselves. Widgets that are hidden contribute
-        nothing -- and a sub-layout holding only hidden things contributes
-        nothing either, not even its margins -- and stretch spacers are ignored
-        outright. isHidden() semantics throughout: before the window is first
-        shown everything reports invisible, and the estimate this returns is
-        refined by showEvent."""
-        heights = []
-        for i in range(layout.count()):
-            item = layout.itemAt(i)
-            widget = item.widget()
-            if widget is not None:
-                if widget.isHidden():
-                    continue
-                heights.append(self._widget_height(widget))
-            elif item.layout() is not None:
-                nested = self._layout_content_height(item.layout())
-                if nested > 0:
-                    heights.append(nested)
-            # Spacers (the stretches) deliberately contribute nothing.
-        if not heights:
-            # Nothing visible lives here: not even this layout's own margins
-            # exist on screen.
-            return 0
-        margins = layout.contentsMargins()
-        total = margins.top() + margins.bottom() + sum(heights)
-        if len(heights) > 1:
-            spacing = layout.spacing()
-            total += (spacing if spacing >= 0 else 6) * (len(heights) - 1)
-        return total
-
-    def _widget_height(self, widget: QWidget) -> int:
-        """One widget's contribution: the two panels by their own layouts
-        (heading plus measured table), the tables by their rows, everything else
-        by its own hint."""
-        if widget is self.services_panel or widget is self.process_panel:
-            return self._layout_content_height(widget.layout())
-        for panel in (self.services_panel, self.process_panel):
-            if widget is panel.table:
-                table = widget
-                height = 2 * table.frameWidth()
-                header = table.horizontalHeader()
-                if not header.isHidden():
-                    height += header.height()
-                height += sum(
-                    table.rowHeight(row) for row in range(table.rowCount())
-                )
-                return height
-        return widget.sizeHint().height()
 
     def _restore_splitter_sizes(self, sizes: list[int] | None) -> None:
         if sizes is not None:
@@ -864,7 +872,7 @@ class MainWindow(QMainWindow):
         # A fresh reading may have crossed the line a bulk direction waits for.
         self._sync_bulk_mirrors()
         # ...or changed how many rows the compact window hugs.
-        self._adjust_compact_height()
+        self._request_compact_refit()
 
     # -- closing --
 

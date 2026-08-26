@@ -36,14 +36,13 @@ from ui.add_service_dialog import AddServiceDialog
 from ui.tables import (
     CONTROL_BUTTON_STYLE,
     CONTROL_TABLE_STYLE,
+    LampDelegate,
     LAMP_COLUMN_WIDTH,
     ROW_BUTTON_GAP,
     ROW_BUTTON_SIZE,
     STATUS_COLUMN_WIDTH,
-    STATUS_DOT,
     elide_instead_of_wrapping,
     interactive_column_widths,
-    lamp_font,
     make_columns_resizable,
     pid_column_width,
     restore_column_widths,
@@ -144,12 +143,19 @@ class ServicesPanel(QWidget):
         self._compact = False
         self._blink_on = True
         self._full_column_widths: dict[int, int] = {}
+        # The compact window draws statuses as painted discs; the delegate is
+        # swapped onto the status column for the trip down and off again.
+        # Parented to the panel -- the table does not exist yet this early.
+        self._lamp_delegate = LampDelegate(self)
         self._workers: list = []  # keep strong refs so QThreads aren't GC'd mid-run
         self._logger = logging.getLogger("service_control")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(section_heading("Services"))
+        # Kept as an attribute: the compact form drops the caption entirely --
+        # two lists, one above the other, name themselves.
+        self.caption = section_heading("Services")
+        layout.addWidget(self.caption)
         layout.addWidget(self._build_table())
 
         add_row = QHBoxLayout()
@@ -294,6 +300,7 @@ class ServicesPanel(QWidget):
         self._compact = compact
 
         for widget in (
+            self.caption,
             self.add_service_button,
             self.refresh_age_label,
             self.refresh_button,
@@ -302,19 +309,14 @@ class ServicesPanel(QWidget):
             self.restart_all_button,
         ):
             widget.setVisible(not compact)
+        # The compact window's status cell is a painted disc, not text: the
+        # delegate draws it from the item's ForegroundRole and ignores whatever
+        # words are there. Rows keep their ordinary height -- nothing typed in
+        # the cell can grow them.
+        self.table.setItemDelegateForColumn(
+            _STATUS_COL, self._lamp_delegate if compact else None
+        )
         self.table.horizontalHeader().setVisible(not compact)
-        # Rows grow with their tallest content while compact -- the lamps stand
-        # three times the text height -- and settle back to one even height on
-        # the way home.
-        if compact:
-            self.table.verticalHeader().setSectionResizeMode(
-                QHeaderView.ResizeMode.ResizeToContents
-            )
-        else:
-            self.table.verticalHeader().setSectionResizeMode(
-                QHeaderView.ResizeMode.Interactive
-            )
-            self.table.resizeRowsToContents()
         self.table.setColumnHidden(_STARTUP_COL, compact)
         self.table.setColumnHidden(_REMOVE_COL, compact)
 
@@ -597,9 +599,10 @@ class ServicesPanel(QWidget):
         the wait that follows a kill the SCM has not caught up and still answers
         Running, which is the one thing this cell must not say.
 
-        In the compact window the word becomes a lamp -- a dot in the status's
-        colour, centred in a narrow column. A wait flashes its lamp instead of
-        counting down; the exact reading stays on the tooltip."""
+        In the compact window the word becomes a lamp -- a painted disc in the
+        status's colour (LampDelegate draws it; only colour and tooltip live on
+        the item). A wait flashes its disc instead of counting down; the exact
+        reading stays on the tooltip."""
         if row >= len(self._services):
             return
         item = self.table.item(row, _STATUS_COL)
@@ -638,19 +641,16 @@ class ServicesPanel(QWidget):
             self._paint_as_text(item)
 
     def _paint_lamp(self, item: QTableWidgetItem, color: QColor, tooltip: str) -> None:
-        item.setText(STATUS_DOT)
+        # No words: the delegate draws colour alone, and anything typed here
+        # would linger on the item for the trip back to the full form.
+        item.setText("")
         item.setForeground(color)
-        # Scaled from the table's own font, never from the item's: the lamp is
-        # repainted every poll, and scaling an already-scaled font would grow
-        # it again each time.
-        item.setFont(lamp_font(self.table.font()))
-        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         item.setToolTip(tooltip)
 
-    def _paint_as_text(self, item: QTableWidgetItem) -> None:
+    @staticmethod
+    def _paint_as_text(item: QTableWidgetItem) -> None:
         """Undo what a compact render left on the cell, so returning to the full
-        form does not inherit the lamp's centring, tooltip or giant glyph."""
-        item.setFont(self.table.font())
+        form does not inherit the lamp's centring and tooltip."""
         item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         item.setToolTip("")
 

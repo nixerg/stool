@@ -38,14 +38,13 @@ from process_manager import ProcessInfo, ProcessStatus, normalized_path
 from ui.add_process_dialog import AddProcessDialog
 from ui.tables import (
     CONTROL_BUTTON_STYLE,
+    LampDelegate,
     LAMP_COLUMN_WIDTH,
     ROW_BUTTON_GAP,
     ROW_BUTTON_SIZE,
     STATUS_COLUMN_WIDTH,
-    STATUS_DOT,
     elide_instead_of_wrapping,
     interactive_column_widths,
-    lamp_font,
     make_columns_resizable,
     pid_column_width,
     restore_column_widths,
@@ -195,9 +194,11 @@ class ProcessPanel(QWidget):
         self._press_swallowed = False
         # The compact window renders statuses as lamps and hides its chrome; the
         # widths the draggable columns had in the full form are stashed here for
-        # the trip back.
+        # the trip back. The lamp delegate is parented to the panel -- the table
+        # does not exist yet this early.
         self._compact = False
         self._full_column_widths: dict[int, int] = {}
+        self._lamp_delegate = LampDelegate(self)
 
         self._build_ui()
         self._render()
@@ -257,8 +258,11 @@ class ProcessPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         # Under the splitter's rule: the line ends the services section, the
-        # caption opens this one.
-        layout.addWidget(section_heading("Processes"))
+        # caption opens this one. Kept as an attribute: the compact form drops
+        # the caption entirely -- two lists, one above the other, name
+        # themselves.
+        self.caption = section_heading("Processes")
+        layout.addWidget(self.caption)
         layout.addWidget(self.table)
         layout.addLayout(add_row)
 
@@ -299,20 +303,16 @@ class ProcessPanel(QWidget):
             }
         self._compact = compact
 
+        self.caption.setVisible(not compact)
         self.add_process_button.setVisible(not compact)
+        # The compact window's status cell is a painted disc, not text: the
+        # delegate draws it from the item's ForegroundRole and ignores whatever
+        # words are there. Rows keep their ordinary height -- nothing typed in
+        # the cell can grow them.
+        self.table.setItemDelegateForColumn(
+            _STATUS_COL, self._lamp_delegate if compact else None
+        )
         self.table.horizontalHeader().setVisible(not compact)
-        # Rows grow with their tallest content while compact -- the lamps stand
-        # three times the text height -- and settle back to one even height on
-        # the way home.
-        if compact:
-            self.table.verticalHeader().setSectionResizeMode(
-                QHeaderView.ResizeMode.ResizeToContents
-            )
-        else:
-            self.table.verticalHeader().setSectionResizeMode(
-                QHeaderView.ResizeMode.Interactive
-            )
-            self.table.resizeRowsToContents()
         self.table.setColumnHidden(_ACTIONS_COL, compact)
         self.table.setColumnHidden(_REMOVE_COL, compact)
 
@@ -592,19 +592,15 @@ class ProcessPanel(QWidget):
         status = ProcessStatus.RUNNING if pid is not None else ProcessStatus.NOT_EXIST
         status_item = self.table.item(row, _STATUS_COL)
         if self._compact:
-            # The compact window's lamp: a dot in the status colour, three
-            # times the text height so it reads as a lamp, with the word it
-            # stands for on hover. Scaled from the table's own font, never from
-            # the item's -- this cell repaints every poll.
-            status_item.setText(STATUS_DOT)
+            # The compact window's lamp: a painted disc in the status colour
+            # (LampDelegate draws it), with the word it stands for on hover.
+            # No words stay in the cell for the delegate to ignore.
+            status_item.setText("")
             status_item.setForeground(_STATUS_COLORS[status])
-            status_item.setFont(lamp_font(self.table.font()))
-            status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             status_item.setToolTip(status.value)
         else:
             status_item.setText(status.value)
             status_item.setForeground(_STATUS_COLORS[status])
-            status_item.setFont(self.table.font())
             status_item.setTextAlignment(
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             )

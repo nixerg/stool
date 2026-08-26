@@ -39,6 +39,11 @@ class MainWindowConfig:
     # every control) or "compact" (the small window). The app writes it back the
     # moment it is switched, so the next start opens the same one.
     form: str = "full"
+    # How many service and process rows, at most, shape the compact window's
+    # height. Beyond these the lists scroll instead -- ten rows is where the
+    # small window stops being small.
+    compact_max_services: int = 10
+    compact_max_processes: int = 10
     width: int = 1100
     height: int = 750
     # Heights of the table pane and the log pane, written back on close.
@@ -174,6 +179,17 @@ def _window_form(section: dict) -> str:
     return value
 
 
+def _positive_int(section: dict, key: str, default: int) -> int:
+    """A whole number of rows, at least one -- the compact window's caps. A
+    fraction or a zero would make a window that fits nothing."""
+    value = section.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"Config field main_window.{key} must be an integer, got: {value!r}")
+    if value < 1:
+        raise ConfigError(f"Config field main_window.{key} must be at least 1, got: {value!r}")
+    return value
+
+
 def _splitter_sizes(section: dict, key: str = "splitter_sizes") -> list[int] | None:
     """Parse a persisted pair of pane heights. These values are written by the app
     itself, but they are still validated: a hand-edited or truncated one would
@@ -251,6 +267,12 @@ def _main_window_config(raw: dict) -> MainWindowConfig:
     return MainWindowConfig(
         poll_interval_seconds=poll_interval,
         form=_window_form(section),
+        compact_max_services=_positive_int(
+            section, "compact_max_services", MainWindowConfig.compact_max_services
+        ),
+        compact_max_processes=_positive_int(
+            section, "compact_max_processes", MainWindowConfig.compact_max_processes
+        ),
         width=_window_dimension(section, "width", "main_window.width", MainWindowConfig.width),
         height=_window_dimension(section, "height", "main_window.height", MainWindowConfig.height),
         splitter_sizes=_splitter_sizes(section),
@@ -475,6 +497,8 @@ def create_default_config(path: str) -> None:
         "main_window": {
             "poll_interval_seconds": MainWindowConfig.poll_interval_seconds,
             "form": MainWindowConfig.form,
+            "compact_max_services": MainWindowConfig.compact_max_services,
+            "compact_max_processes": MainWindowConfig.compact_max_processes,
             "width": MainWindowConfig.width,
             "height": MainWindowConfig.height,
             "maximized": MainWindowConfig.maximized,

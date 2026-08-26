@@ -3601,13 +3601,12 @@ def test_the_compact_window_is_fixed_at_its_size(qtbot):
 
 
 def test_compact_service_rows_are_name_lamp_and_buttons(qtbot):
-    """The lamp is the status: one dot in the status colour, centred, with the
-    word it stands for on hover. The kill button keeps its cell even though the
-    PID number itself is gone."""
-    from PySide6.QtCore import Qt
-
+    """The lamp is the status: a disc painted in the status colour by the
+    column's delegate, with the word it stands for on hover. The kill button
+    keeps its cell even though the PID number itself is gone."""
     from ui.main_window import MainWindow
-    from ui.services_panel import STATUS_DOT, _STATUS_COLORS
+    from ui.services_panel import _STATUS_COLORS
+    from ui.tables import LampDelegate
 
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
@@ -3618,14 +3617,17 @@ def test_compact_service_rows_are_name_lamp_and_buttons(qtbot):
     window.compact_button.click()
 
     panel = window.services_panel
+    assert isinstance(
+        panel.table.itemDelegateForColumn(_SERVICE_STATUS_COL), LampDelegate
+    )
+
     running = panel.table.item(0, _SERVICE_STATUS_COL)
     stopped = panel.table.item(1, _SERVICE_STATUS_COL)
-
-    assert running.text() == STATUS_DOT
-    assert stopped.text() == STATUS_DOT
+    # No words are left in the cells for the delegate to draw over.
+    assert running.text() == ""
+    assert stopped.text() == ""
     assert running.foreground().color() == _STATUS_COLORS[ServiceStatus.RUNNING]
     assert stopped.foreground().color() == _STATUS_COLORS[ServiceStatus.STOPPED]
-    assert running.textAlignment() == Qt.AlignmentFlag.AlignCenter
     assert running.toolTip() == "Running"
     assert stopped.toolTip() == "Stopped"
 
@@ -3825,7 +3827,7 @@ def test_a_waiting_lamp_flashes_until_its_action_settles(qtbot):
     between its target colour and a faded version of it, and settles to the
     plain colour of the state the action reached."""
     from ui.main_window import MainWindow
-    from ui.services_panel import STATUS_DOT, _STATUS_COLORS
+    from ui.services_panel import _STATUS_COLORS
 
     controller = WaitingController(seconds=30)
     window = MainWindow(make_app_config(), controller, QtLogEmitter())
@@ -3845,7 +3847,7 @@ def test_a_waiting_lamp_flashes_until_its_action_settles(qtbot):
     window.compact_button.click()
     panel = window.services_panel
     item = panel.table.item(0, _SERVICE_STATUS_COL)
-    assert item.text() == STATUS_DOT
+    assert item.text() == ""
 
     bright_then = item.foreground().color()
     panel.tick()  # the flash phase flips once a second, off the window's tick
@@ -3863,7 +3865,7 @@ def test_a_waiting_lamp_flashes_until_its_action_settles(qtbot):
     controller.finish.set()
     qtbot.waitUntil(lambda: not panel._action_deadlines, timeout=5000)
     settled = panel.table.item(0, _SERVICE_STATUS_COL)
-    assert settled.text() == STATUS_DOT
+    assert settled.text() == ""
     assert settled.foreground().color() == _STATUS_COLORS[ServiceStatus.STOPPED]
     assert settled.foreground().color().alpha() == 255
 
@@ -3876,8 +3878,8 @@ def test_compact_process_rows_keep_grouping_and_kill_only(qtbot, tmp_path):
     from ui.process_panel import _ACTIONS_COL as _P_ACTIONS_COL
     from ui.process_panel import _PID_COL as _P_PID_COL
     from ui.process_panel import _STATUS_COL as _P_STATUS_COL
-    from ui.process_panel import STATUS_DOT
     from ui.process_panel import _STATUS_COLORS as _PROCESS_COLORS
+    from ui.tables import LampDelegate
 
     window, _, key = make_window_with_process(
         qtbot, tmp_path, [_worker_instance(4812), _worker_instance(4813, create_time=1.0)]
@@ -3890,11 +3892,12 @@ def test_compact_process_rows_keep_grouping_and_kill_only(qtbot, tmp_path):
     window.process_panel._on_toggle_group_clicked(key)  # unfold to both instances
     window.compact_button.click()
     panel = window.process_panel
+    assert isinstance(panel.table.itemDelegateForColumn(_P_STATUS_COL), LampDelegate)
 
     assert panel.table.rowCount() == 2
     for row in range(2):
         item = panel.table.item(row, _P_STATUS_COL)
-        assert item.text() == STATUS_DOT
+        assert item.text() == ""
         assert item.foreground().color() == _PROCESS_COLORS[ProcessStatus.RUNNING]
         kill = panel.table.cellWidget(row, _P_PID_COL).findChild(object, "kill_button")
         assert kill.isVisibleTo(window) and kill.isEnabled()
@@ -3968,33 +3971,50 @@ def test_the_full_form_keeps_air_between_controls_and_border(qtbot):
     assert corner.y() + window.close_button.height() <= window.height() - 2
 
 
-def test_compact_lamps_stand_three_times_the_text_height(qtbot):
-    """At text size the dot reads as a bullet point; scaled three times it reads
-    as the lamp it is -- and going back to words drops the scaling again."""
-    from PySide6.QtGui import QFontMetrics
-
+def test_compact_lamps_are_painted_discs_of_a_fixed_size(qtbot):
+    """The lamp is drawn, not typed: a disc whose diameter is its own constant,
+    so it can be seen without a giant glyph -- and a giant glyph's row height --
+    dragging the whole list taller. Words come back with the full form."""
     from ui.main_window import MainWindow
-    from ui.tables import LAMP_DOT_SCALE
+    from ui.services_panel import _STATUS_COLORS
+    from ui.tables import LAMP_DOT_SIZE, LampDelegate
 
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
     qtbot.addWidget(window)
     poll_statuses(window.services_panel, {"Spooler": ServiceStatus.RUNNING})
     window.compact_button.click()
+    window.show()
+    qtbot.waitExposed(window)
 
-    panel = window.services_panel
-    expected = QFontMetrics(panel.table.font()).height() * LAMP_DOT_SCALE
-    item = panel.table.item(0, _SERVICE_STATUS_COL)
-    assert item.font().pixelSize() == expected
+    assert isinstance(
+        window.services_panel.table.itemDelegateForColumn(_SERVICE_STATUS_COL),
+        LampDelegate,
+    )
+    image = render_table(window)
+    colors = cell_colors(window, image, 0, _SERVICE_STATUS_COL)
+    plain = background_color(colors)
+
+    # The lamp is the only thing on the cell, no wider than its constant: the
+    # disc's anti-aliased rim blends towards the background, so the run is
+    # counted rather than matched colour-for-colour -- but the pure centre must
+    # be there.
+    lit = [c for c in colors if c != plain]
+    assert lit, "no lamp painted in the status cell"
+    assert _STATUS_COLORS[ServiceStatus.RUNNING].name() in lit
+    assert len(lit) <= LAMP_DOT_SIZE + 2
 
     window.full_view_button.click()
-    item = panel.table.item(0, _SERVICE_STATUS_COL)
+    item = window.services_panel.table.item(0, _SERVICE_STATUS_COL)
     assert item.text() == "Running"
-    assert item.font() == panel.table.font()
+    delegate = window.services_panel.table.itemDelegateForColumn(_SERVICE_STATUS_COL)
+    assert not isinstance(delegate, LampDelegate)
 
 
-def test_each_compact_list_is_captioned_once(qtbot):
-    """Both panels carry their caption inside themselves, so the compact page
-    adds none of its own -- otherwise every list is named twice in a row."""
+def test_the_compact_lists_carry_no_captions_at_all(qtbot):
+    """Two lists, one above the other, name themselves: in the compact window
+    neither panel shows its caption -- and the compact page adds none of its
+    own, which once made every list appear twice-named. The captions are back
+    the moment the full form is."""
     from PySide6.QtWidgets import QLabel
 
     from ui.main_window import MainWindow
@@ -4003,17 +4023,22 @@ def test_each_compact_list_is_captioned_once(qtbot):
     qtbot.addWidget(window)
     window.compact_button.click()
 
-    captions = [
-        label.text()
-        for label in window.compact_page.findChildren(QLabel)
-        if label.objectName() == "section_heading"
-    ]
-    assert sorted(captions) == ["Processes", "Services"]
+    for label in window.compact_page.findChildren(QLabel):
+        if label.objectName() == "section_heading":
+            assert not label.isVisibleTo(window), label.text()
+
+    window.full_view_button.click()
+    assert window.services_panel.caption.isVisibleTo(window)
+    assert window.process_panel.caption.isVisibleTo(window)
 
 
 def test_the_compact_window_hugs_its_lists(qtbot, tmp_path):
     """No constant height with dead space under short lists: collapsed content
-    sets the height, an unfolded group grows it, folding it back returns it."""
+    sets the height, an unfolded group grows it, folding it back returns it.
+
+    The fit lands on the next pass of the event loop -- a synchronous read
+    would catch layouts reporting cached minima -- so each step waits until
+    the height it expects has actually arrived."""
     window, _, key = make_window_with_process(
         qtbot, tmp_path, [_worker_instance(4812), _worker_instance(4813, create_time=1.0)]
     )
@@ -4029,10 +4054,32 @@ def test_the_compact_window_hugs_its_lists(qtbot, tmp_path):
     hugged = window.height()
 
     window.process_panel._on_toggle_group_clicked(key)
-    QApplication.processEvents()
-    unfolded = window.height()
-    assert unfolded > hugged
+    qtbot.waitUntil(lambda: window.height() > hugged, timeout=2000)
 
     window.process_panel._on_toggle_group_clicked(key)
+    qtbot.waitUntil(lambda: window.height() == hugged, timeout=2000)
+
+
+def test_the_compact_height_stops_at_the_configured_row_caps(qtbot):
+    """compact_max_services / compact_max_processes bound how much collapsed
+    content shapes the window. Past them the list scrolls instead of the window
+    growing into a second full form; every row is still in it."""
+    from ui.main_window import MainWindow
+
+    app_config = make_app_config(
+        services=[(f"Svc{i}", f"Service {i}") for i in range(6)]
+    )
+    app_config.main_window.compact_max_services = 2
+    app_config.main_window.compact_max_processes = 3
+    window = MainWindow(app_config, StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    window.compact_button.click()
     QApplication.processEvents()
-    assert window.height() == hugged
+
+    table = window.services_panel.table
+    assert table.rowCount() == 6
+    assert table.minimumHeight() == 2 * table.rowHeight(0) + 2 * table.frameWidth()
+    assert table.minimumHeight() == table.maximumHeight()

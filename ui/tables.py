@@ -2,7 +2,7 @@
 chrome that frames them."""
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPalette
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPalette
 from PySide6.QtWidgets import (
     QPushButton,
     QHeaderView,
@@ -52,20 +52,41 @@ QPushButton:focus:enabled {
 STATUS_COLUMN_WIDTH = 110
 
 # The compact window's status cell: one dot, centred in a column wide enough
-# for it at its scaled-up size.
+# for it.
 STATUS_DOT = "\u25cf"
-LAMP_COLUMN_WIDTH = 56
+LAMP_COLUMN_WIDTH = 28
 
-# A lamp is drawn this many times the ordinary text height: at text size the dot
-# reads as a bullet point, not as a lamp.
-LAMP_DOT_SCALE = 3
+# A lamp's diameter in pixels, drawn by LampDelegate. Fixed rather than scaled
+# from any font: a text dot needs a giant glyph to be seen, and the giant glyph
+# drags every row height up with it. The lamp is the lamp's size; the rows stay
+# ordinary.
+LAMP_DOT_SIZE = 14
 
 
-def lamp_font(font: QFont) -> QFont:
-    """The font for a status lamp: the dot glyph scaled up from `font`."""
-    scaled = QFont(font)
-    scaled.setPixelSize(max(1, QFontMetrics(font).height() * LAMP_DOT_SCALE))
-    return scaled
+class LampDelegate(QStyledItemDelegate):
+    """Paints a compact status cell as a plain disc.
+
+    Colour comes from the item's ForegroundRole -- the same place the old text
+    status took its colour from, so the waiting flash (a faded colour) works
+    unchanged -- and the tooltip stays on the item too. Whatever text the cell
+    holds is deliberately not drawn."""
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        data = index.data(Qt.ItemDataRole.ForegroundRole)
+        color = data.color() if isinstance(data, QBrush) else data
+        if not isinstance(color, QColor):
+            # Nothing to lamp with (an unexpected cell): fall back to the
+            # ordinary rendering rather than drawing nothing at all.
+            super().paint(painter, option, index)
+            return
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        center = option.rect.center()
+        painter.drawEllipse(center, LAMP_DOT_SIZE / 2, LAMP_DOT_SIZE / 2)
+        painter.restore()
 
 
 def dimmed_color(color: QColor) -> QColor:

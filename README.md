@@ -36,20 +36,22 @@ the same confirmations and greying rules — and **Full view** beside them
 switches back.
 
 There is no Add Service, Add Process, Refresh or Clear button here, no refresh
-age readout and no log; the ✕ at the top right is the way out.
+age readout, no log and no captions — the two lists name themselves; the ✕ at
+the top right is the way out.
 
-The lamp replaces the status word, drawn three times the ordinary text height
-so it reads as a lamp and not as a bullet: green running, red stopped, grey
-unknown or not installed. While a stop or start is still waiting, the lamp
-flashes orange instead of counting down — the exact reading ("Stopping… 12s")
-is on hover. A process's lamp is green while any instance runs and grey when
-there is none.
+The lamp replaces the status word: a round dot drawn in the status colour —
+green running, red stopped, grey unknown or not installed — at its own fixed
+size, so it reads as a lamp while every row keeps its ordinary height. While a
+stop or start is still waiting, the lamp flashes orange instead of counting
+down — the exact reading ("Stopping… 12s") is on hover. A process's lamp is
+green while any instance runs and grey when there is none.
 
 The small window hugs its lists: it is only as tall as their collapsed rows
 need — one row per service, one per watched executable — growing when you
-unfold a group (up to what the screen allows; from there the lists scroll) and
-shrinking back when you fold it. Nothing is wasted on empty space below the
-lists.
+unfold a group and shrinking back when you fold it. Nothing is wasted on empty
+space below the lists. Ten rows per list (`main_window.compact_max_services`,
+`compact_max_processes`) are where the hugging stops: past them that list
+scrolls instead of the window growing into a second full form.
 
 Which form you used last is stored in the config (`main_window.form`) and
 reopened at start — switching writes the choice through immediately. Closing
@@ -89,6 +91,8 @@ re-scans the machine — cannot be mistaken for each other:
   "main_window": {
     "poll_interval_seconds": 2,
     "form": "full",
+    "compact_max_services": 10,
+    "compact_max_processes": 10,
     "width": 1108,
     "height": 754,
     "splitter_sizes": [375, 356],
@@ -142,6 +146,10 @@ or `compact` (the small window). The app writes it the moment you switch, so
 you normally leave it alone; delete it to go back to opening full. A compact
 session writes none of the geometry below when it closes — those keys keep
 describing the full window and wait for it to come back.
+
+`compact_max_services` and `compact_max_processes` cap how many rows a list
+contributes to the small window's height (positive integers, 10 each by
+default). Beyond the cap the list scrolls; every row is still in it.
 
 `width` and `height` set the window size at startup (pixels, integers, minimum
 400 each). They default to 1100x750. The app writes them back when you close the

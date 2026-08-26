@@ -872,6 +872,37 @@ def test_create_default_config_starts_in_the_full_form(tmp_path):
     assert raw["main_window"]["form"] == "full"
 
 
+def test_load_config_defaults_the_compact_row_caps_to_ten(tmp_path):
+    """Ten rows a list is where the small window stops being small; configs
+    written before the caps existed keep loading with them."""
+    path = write_config(tmp_path, _minimal())
+
+    result = load_config(path)
+
+    assert result.main_window.compact_max_services == 10
+    assert result.main_window.compact_max_processes == 10
+
+
+def test_load_config_reads_the_compact_row_caps(tmp_path):
+    path = write_config(tmp_path, _minimal(main_window={
+        "compact_max_services": 4,
+        "compact_max_processes": 2,
+    }))
+
+    result = load_config(path)
+
+    assert result.main_window.compact_max_services == 4
+    assert result.main_window.compact_max_processes == 2
+
+
+@pytest.mark.parametrize("bad_value", [0, -3, "ten", 1.5, True, None])
+def test_load_config_rejects_a_bad_compact_row_cap(tmp_path, bad_value):
+    path = write_config(tmp_path, _minimal(main_window={"compact_max_services": bad_value}))
+
+    with pytest.raises(ConfigError, match="compact_max_services"):
+        load_config(path)
+
+
 def test_load_config_defaults_both_table_sections_when_absent(tmp_path):
     """Configs written before the tables had their own sections must keep
     loading; an absent section is an empty one."""
@@ -964,6 +995,8 @@ def test_create_default_config_spells_out_the_settings_it_defaults(tmp_path):
     assert raw["main_window"] == {
         "poll_interval_seconds": 2,
         "form": "full",
+        "compact_max_services": 10,
+        "compact_max_processes": 10,
         "width": 1100,
         "height": 750,
         "maximized": False,
