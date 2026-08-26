@@ -599,11 +599,10 @@ class ProcessPanel(QWidget):
             status_item.setForeground(_STATUS_COLORS[status])
             status_item.setToolTip(status.value)
         else:
+            # The word itself, and no hover text: the lamp's tooltip must not
+            # outlive the trip back up to the full form.
             status_item.setText(status.value)
             status_item.setForeground(_STATUS_COLORS[status])
-            status_item.setTextAlignment(
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-            )
             status_item.setToolTip("")
 
         pid_widget = self.table.cellWidget(row, _PID_COL)

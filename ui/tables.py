@@ -51,9 +51,8 @@ QPushButton:focus:enabled {
 # mistake. Draggable after that.
 STATUS_COLUMN_WIDTH = 110
 
-# The compact window's status cell: one dot, centred in a column wide enough
-# for it.
-STATUS_DOT = "\u25cf"
+# The compact window's status cell: one painted dot, in a column wide enough
+# for it and nothing else.
 LAMP_COLUMN_WIDTH = 28
 
 # A lamp's diameter in pixels, drawn by LampDelegate. Fixed rather than scaled
@@ -79,6 +78,12 @@ class LampDelegate(QStyledItemDelegate):
             # ordinary rendering rather than drawing nothing at all.
             super().paint(painter, option, index)
             return
+
+        # The row's own background first -- selection and hover included. Drawn
+        # disc-only, this one cell would stay flat while the rest of its row lit
+        # up. The item holds no text in this form, so the base paints the
+        # background and nothing else.
+        super().paint(painter, option, index)
 
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)

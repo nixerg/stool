@@ -171,8 +171,15 @@ class MainWindow(QMainWindow):
             app_config.main_window.width, app_config.main_window.height
         )
         self._full_maximized = app_config.main_window.maximized
-        self._full_splitter_sizes: list[int] | None = None
-        self._full_tables_splitter_sizes: list[int] | None = None
+        # Seeded from the config like the size above it: a session that opens
+        # compact enters that form before the window is ever laid out, and
+        # nothing measured there is worth capturing. Without the saved
+        # proportions standing here already, the first trip up to the full form
+        # would hand it a ratio nothing chose instead of the user's layout.
+        self._full_splitter_sizes: list[int] | None = app_config.main_window.splitter_sizes
+        self._full_tables_splitter_sizes: list[int] | None = (
+            app_config.main_window.tables_splitter_sizes
+        )
 
         self._build_ui()
         # Tab and Backtab inside this window are rerouted through the window's
@@ -581,6 +588,15 @@ class MainWindow(QMainWindow):
             return sizes
         return None
 
+    def _clear_own_focus(self) -> None:
+        """Drop focus before a form switch reparents the panels out from under
+        it -- but only this window's focus. focusWidget() is application-wide,
+        and the same `window() is self` guard the key filter carries keeps a
+        dialog's focus out of it."""
+        focused = QApplication.focusWidget()
+        if focused is not None and focused.window() is self:
+            focused.clearFocus()
+
     def _enter_compact(self, persist: bool = True) -> None:
         """Fold the window down to its compact form.
 
@@ -592,15 +608,16 @@ class MainWindow(QMainWindow):
         if self._form == "compact":
             return
 
-        focused = QApplication.focusWidget()
-        if focused is not None:
-            focused.clearFocus()
+        self._clear_own_focus()
 
         if self.isVisible():
-            # Only a shown window can answer these: the startup path enters the
-            # compact form before show(), where isMaximized() is always False
-            # and would clobber the maximized intent seeded from the config --
-            # which must survive until the full form comes back.
+            # Only a shown window can answer any of these: the startup path
+            # enters the compact form before show(), where isMaximized() is
+            # always False and the splitters report whatever their unlaid-out
+            # minimums happen to be -- nonzero, so no validity check catches
+            # them, and close enough to real numbers to look like an answer.
+            # Everything seeded from the config has to survive that, all the way
+            # to the trip back up to the full form.
             if self.isMaximized() or self.isFullScreen():
                 # Both come back as maximized; a full-screen session is rare
                 # enough that maximizing is a fine place to land.
@@ -608,8 +625,13 @@ class MainWindow(QMainWindow):
             else:
                 self._full_maximized = False
                 self._full_size = self.size()
-        self._full_splitter_sizes = self._valid_splitter_sizes(self.splitter)
-        self._full_tables_splitter_sizes = self._valid_splitter_sizes(self.tables_splitter)
+            self._full_splitter_sizes = (
+                self._valid_splitter_sizes(self.splitter) or self._full_splitter_sizes
+            )
+            self._full_tables_splitter_sizes = (
+                self._valid_splitter_sizes(self.tables_splitter)
+                or self._full_tables_splitter_sizes
+            )
 
         # Out of the splitters, into the compact page's slots: panel, panel.
         self.services_panel.setParent(None)
@@ -641,9 +663,7 @@ class MainWindow(QMainWindow):
         if self._form != "compact":
             return
 
-        focused = QApplication.focusWidget()
-        if focused is not None:
-            focused.clearFocus()
+        self._clear_own_focus()
 
         self.services_panel.setParent(None)
         self.process_panel.setParent(None)
@@ -771,7 +791,9 @@ class MainWindow(QMainWindow):
             + central_margins.bottom()
         )
 
-        screen = QApplication.primaryScreen()
+        # This window's screen, not the primary one: a compact window dragged
+        # to a shorter second monitor has to fit that monitor.
+        screen = self.screen() or QApplication.primaryScreen()
         ceiling = (
             screen.availableGeometry().height() - _COMPACT_SCREEN_SLACK
             if screen is not None

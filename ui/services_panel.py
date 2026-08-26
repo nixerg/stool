@@ -622,9 +622,7 @@ class ServicesPanel(QWidget):
                     f"{_WAIT_LABELS[phase]}… {remaining}s",
                 )
             else:
-                item.setText(f"{_WAIT_LABELS[phase]}… {remaining}s")
-                item.setForeground(color)
-                self._paint_as_text(item)
+                self._paint_word(item, f"{_WAIT_LABELS[phase]}… {remaining}s", color)
             return
 
         status = self._last_status.get(name)
@@ -636,9 +634,13 @@ class ServicesPanel(QWidget):
                 status.value if status is not None else ServiceStatus.UNKNOWN.value,
             )
         elif status is not None:
-            item.setText(status.value)
-            item.setForeground(_STATUS_COLORS[status])
-            self._paint_as_text(item)
+            self._paint_word(item, status.value, _STATUS_COLORS[status])
+        else:
+            # No reading yet, so there is no word to write -- but a lamp's
+            # tooltip could still be sitting on the cell from a compact session
+            # that switched up before its first poll landed, and hovering a
+            # blank cell must not answer with it.
+            item.setToolTip("")
 
     def _paint_lamp(self, item: QTableWidgetItem, color: QColor, tooltip: str) -> None:
         # No words: the delegate draws colour alone, and anything typed here
@@ -648,10 +650,12 @@ class ServicesPanel(QWidget):
         item.setToolTip(tooltip)
 
     @staticmethod
-    def _paint_as_text(item: QTableWidgetItem) -> None:
-        """Undo what a compact render left on the cell, so returning to the full
-        form does not inherit the lamp's centring and tooltip."""
-        item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    def _paint_word(item: QTableWidgetItem, text: str, color: QColor) -> None:
+        """The full form's status cell: the reading itself, in its colour. The
+        tooltip is cleared rather than left alone -- the word is on the cell
+        now, and a lamp's hover text must not outlive the trip back up."""
+        item.setText(text)
+        item.setForeground(color)
         item.setToolTip("")
 
     def _render_pid(self, row: int, pid: int | None) -> None:

@@ -3638,8 +3638,10 @@ def test_compact_service_rows_are_name_lamp_and_buttons(qtbot):
 
 
 def test_switching_back_restores_the_status_words(qtbot):
-    from PySide6.QtCore import Qt
-
+    """The word comes back and the lamp's hover text does not: nothing about
+    the cell may still be describing a lamp once the word is on it. Alignment
+    is left to Qt -- the lamp is painted at the delegate's own centre and never
+    touches the item's, so there is nothing to undo."""
     from ui.main_window import MainWindow
 
     window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
@@ -3651,9 +3653,27 @@ def test_switching_back_restores_the_status_words(qtbot):
     item = window.services_panel.table.item(0, _SERVICE_STATUS_COL)
     assert item.text() == "Running"
     assert item.toolTip() == ""
-    assert item.textAlignment() == (
-        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-    )
+
+
+def test_switching_back_before_the_first_poll_leaves_no_lamp_tooltip(qtbot):
+    """The unknown-lamp's tooltip is the compact form's, not the cell's. A
+    session that opens compact and switches up before any reading has landed
+    leaves the status cell blank -- and hovering a blank cell must not answer
+    with the word the lamp stood for."""
+    from ui.main_window import MainWindow
+
+    app_config = make_app_config()
+    app_config.main_window.form = "compact"
+    window = MainWindow(app_config, StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+
+    item = window.services_panel.table.item(0, _SERVICE_STATUS_COL)
+    assert item.toolTip() == "Unknown"
+
+    window.full_view_button.click()
+
+    assert item.text() == ""
+    assert item.toolTip() == ""
 
 
 def test_switching_back_restores_the_geometry_it_left(qtbot):
@@ -3677,6 +3697,40 @@ def test_switching_back_restores_the_geometry_it_left(qtbot):
     assert (window.width(), window.height()) == (900, 650)
     assert list(window.splitter.sizes()) == outer_before
     assert list(window.tables_splitter.sizes()) == tables_before
+
+
+def test_a_compact_session_hands_the_full_form_its_saved_proportions(qtbot):
+    """Switching up out of a session that *opened* compact must land on the
+    saved layout, not the default ratios.
+
+    The capture the trip back reads from is taken as the compact form is
+    entered -- and at startup that happens before the window is laid out, where
+    both splitters report zeroes and there is nothing to capture. The config's
+    own sizes have to be standing there already, so the full form arrives
+    exactly as it would have if it had opened that way."""
+    from ui.main_window import MainWindow
+
+    def build(form):
+        app_config = make_app_config()
+        app_config.main_window.form = form
+        # Proportions no default would land on, in both splitters.
+        app_config.main_window.splitter_sizes = [700, 100]
+        app_config.main_window.tables_splitter_sizes = [120, 560]
+        window = MainWindow(app_config, StubController(), QtLogEmitter())
+        qtbot.addWidget(window)
+        window.show()
+        qtbot.waitExposed(window)
+        return window
+
+    opened_full = build("full")
+    opened_compact = build("compact")
+    opened_compact.full_view_button.click()
+
+    assert opened_compact._form == "full"
+    assert list(opened_compact.splitter.sizes()) == list(opened_full.splitter.sizes())
+    assert list(opened_compact.tables_splitter.sizes()) == list(
+        opened_full.tables_splitter.sizes()
+    )
 
 
 def test_bulk_icons_run_the_same_confirmed_actions(qtbot, monkeypatch):
@@ -4008,6 +4062,48 @@ def test_compact_lamps_are_painted_discs_of_a_fixed_size(qtbot):
     assert item.text() == "Running"
     delegate = window.services_panel.table.itemDelegateForColumn(_SERVICE_STATUS_COL)
     assert not isinstance(delegate, LampDelegate)
+
+
+def test_a_lamp_is_painted_on_its_cell_not_instead_of_it(qtbot):
+    """The disc goes on top of the cell's own background, not in place of it.
+
+    These tables tint an item under the pointer (`QTableWidget::item:hover`),
+    and a status cell that drew the disc alone would stay flat while every
+    other cell in its row lit up. Proven through the background brush the cell
+    is handed, which is the same paint the tint arrives as."""
+    from PySide6.QtCore import QRect, Qt
+    from PySide6.QtGui import QBrush, QColor, QImage, QPainter
+    from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
+
+    from ui.services_panel import _STATUS_COLORS
+    from ui.tables import LAMP_COLUMN_WIDTH
+
+    window = make_compact_window(qtbot)
+    poll_statuses(window.services_panel, {"Spooler": ServiceStatus.RUNNING})
+    table = window.services_panel.table
+    delegate = table.itemDelegateForColumn(_SERVICE_STATUS_COL)
+
+    # A colour no lamp and no palette uses, handed to the cell the way a tint
+    # arrives: so whichever pixel carries it can only have come from the cell's
+    # own background being drawn.
+    table.item(0, _SERVICE_STATUS_COL).setBackground(QBrush(QColor("#123456")))
+
+    height = table.rowHeight(0)
+    image = QImage(LAMP_COLUMN_WIDTH, height, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.white)
+    option = QStyleOptionViewItem()
+    option.rect = QRect(0, 0, LAMP_COLUMN_WIDTH, height)
+    option.state = QStyle.StateFlag.State_Enabled
+    option.palette = table.palette()
+    painter = QPainter(image)
+    delegate.paint(painter, option, table.model().index(0, _SERVICE_STATUS_COL))
+    painter.end()
+
+    # The corner is well clear of a disc centred in the cell.
+    assert image.pixelColor(0, 0).name() == "#123456"
+    # ...and the lamp is still the thing in the middle of it.
+    centre = image.pixelColor(LAMP_COLUMN_WIDTH // 2, height // 2)
+    assert centre.name() == _STATUS_COLORS[ServiceStatus.RUNNING].name()
 
 
 def test_the_compact_lists_carry_no_captions_at_all(qtbot):
