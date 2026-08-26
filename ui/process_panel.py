@@ -45,6 +45,7 @@ from ui.tables import (
     STATUS_DOT,
     elide_instead_of_wrapping,
     interactive_column_widths,
+    lamp_font,
     make_columns_resizable,
     pid_column_width,
     restore_column_widths,
@@ -300,6 +301,18 @@ class ProcessPanel(QWidget):
 
         self.add_process_button.setVisible(not compact)
         self.table.horizontalHeader().setVisible(not compact)
+        # Rows grow with their tallest content while compact -- the lamps stand
+        # three times the text height -- and settle back to one even height on
+        # the way home.
+        if compact:
+            self.table.verticalHeader().setSectionResizeMode(
+                QHeaderView.ResizeMode.ResizeToContents
+            )
+        else:
+            self.table.verticalHeader().setSectionResizeMode(
+                QHeaderView.ResizeMode.Interactive
+            )
+            self.table.resizeRowsToContents()
         self.table.setColumnHidden(_ACTIONS_COL, compact)
         self.table.setColumnHidden(_REMOVE_COL, compact)
 
@@ -579,15 +592,19 @@ class ProcessPanel(QWidget):
         status = ProcessStatus.RUNNING if pid is not None else ProcessStatus.NOT_EXIST
         status_item = self.table.item(row, _STATUS_COL)
         if self._compact:
-            # The compact window's lamp: a dot in the status colour, with the
-            # word it stands for on hover.
+            # The compact window's lamp: a dot in the status colour, three
+            # times the text height so it reads as a lamp, with the word it
+            # stands for on hover. Scaled from the table's own font, never from
+            # the item's -- this cell repaints every poll.
             status_item.setText(STATUS_DOT)
             status_item.setForeground(_STATUS_COLORS[status])
+            status_item.setFont(lamp_font(self.table.font()))
             status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             status_item.setToolTip(status.value)
         else:
             status_item.setText(status.value)
             status_item.setForeground(_STATUS_COLORS[status])
+            status_item.setFont(self.table.font())
             status_item.setTextAlignment(
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             )

@@ -38,10 +38,18 @@ switches back.
 There is no Add Service, Add Process, Refresh or Clear button here, no refresh
 age readout and no log; the ✕ at the top right is the way out.
 
-The lamp replaces the status word: green running, red stopped, grey unknown or
-not installed. While a stop or start is still waiting, the lamp flashes orange
-instead of counting down — the exact reading ("Stopping… 12s") is on hover. A
-process's lamp is green while any instance runs and grey when there is none.
+The lamp replaces the status word, drawn three times the ordinary text height
+so it reads as a lamp and not as a bullet: green running, red stopped, grey
+unknown or not installed. While a stop or start is still waiting, the lamp
+flashes orange instead of counting down — the exact reading ("Stopping… 12s")
+is on hover. A process's lamp is green while any instance runs and grey when
+there is none.
+
+The small window hugs its lists: it is only as tall as their collapsed rows
+need — one row per service, one per watched executable — growing when you
+unfold a group (up to what the screen allows; from there the lists scroll) and
+shrinking back when you fold it. Nothing is wasted on empty space below the
+lists.
 
 Which form you used last is stored in the config (`main_window.form`) and
 reopened at start — switching writes the choice through immediately. Closing
@@ -267,7 +275,7 @@ is how you fill it again.
 Tab walks every button in the order it sits on screen: down each service row
 (kill, stop, start, restart, remove), then Add Service, then Stop All, Start
 All, Restart All and Refresh, then down the process rows the same way, Add
-Process, Clear, Close, Compact — and back to the first service row. In the
+Process, Clear, Compact, Close — and back to the first service row. In the
 small window the same walk covers only what is on screen there: the rows'
 buttons, then Stop All, Start All, Restart All and Full view. Shift+Tab runs
 the same ring backwards. The walk follows the screen rather than the order widgets were

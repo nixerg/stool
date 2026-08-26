@@ -531,8 +531,8 @@ def test_tab_walks_every_control_in_screen_order_and_wraps(qtbot):
         services.refresh_button,
         window.process_panel.add_process_button,
         window.clear_log_button,
-        window.close_button,
         window.compact_button,
+        window.close_button,
     ]
     # The kill buttons sit first in each row but stay disabled until their poll
     # reports a PID; traversal skips disabled widgets, so the reachable walk is
@@ -580,8 +580,8 @@ def test_process_rows_walk_between_add_service_and_add_process(qtbot, tmp_path):
         *process.row_action_buttons(),
         process.add_process_button,
         window.clear_log_button,
-        window.close_button,
         window.compact_button,
+        window.close_button,
     ]
     expected = [w for w in expected if w.isEnabled()]
     expected[0].setFocus()
@@ -728,7 +728,7 @@ def test_every_walk_stop_paints_a_visible_focus_state(qtbot):
 def test_the_close_button_sits_in_the_bottom_right_and_closes(qtbot):
     """The far end of the last row is where a window's exit conventionally
     lives, and clicking it is a real close -- the same path as the title bar's
-    X -- not a hide. The Compact button sits beside it, in the corner."""
+    X -- not a hide. The Compact button sits just inside it."""
     from PySide6.QtCore import QPoint
 
     from ui.main_window import MainWindow
@@ -740,16 +740,19 @@ def test_the_close_button_sits_in_the_bottom_right_and_closes(qtbot):
 
     clear = window.clear_log_button
     close = window.close_button
+    compact = window.compact_button
     assert close.isVisible()
     # Same row as Clear, strictly to its right: the bottom right corner.
     assert close.mapTo(window, QPoint(0, 0)).y() == clear.mapTo(window, QPoint(0, 0)).y()
     assert close.mapTo(window, QPoint(0, 0)).x() > clear.mapTo(window, QPoint(0, 0)).x()
+    # Close keeps the corner; Compact is the next button in.
+    assert compact.mapTo(window, QPoint(0, 0)).y() == close.mapTo(window, QPoint(0, 0)).y()
+    assert compact.mapTo(window, QPoint(0, 0)).x() < close.mapTo(window, QPoint(0, 0)).x()
 
     window.close_button.click()
     assert not window.isVisible()
-    # The walk ends at the corner: Compact is the last stop, Close before it.
-    assert window._tab_stops[-1] is window.compact_button
-    assert window._tab_stops[-2] is close
+    assert window._tab_stops[-1] is close
+    assert window._tab_stops[-2] is compact
 
 
 def test_esc_still_cancels_an_open_rename_editor(qtbot):
@@ -3576,17 +3579,19 @@ def test_switching_to_compact_hides_everything_the_small_window_omits(qtbot, tmp
 
 
 def test_the_compact_window_is_fixed_at_its_size(qtbot):
+    """Width is a constant; the height hugs the lists -- but both are the
+    window's own, nothing the user can drag out from under it."""
     from PySide6.QtWidgets import QApplication
 
-    from ui.main_window import _COMPACT_HEIGHT, _COMPACT_WIDTH
+    from ui.main_window import _COMPACT_WIDTH
 
     window = make_compact_window(qtbot)
 
-    assert (window.width(), window.height()) == (_COMPACT_WIDTH, _COMPACT_HEIGHT)
-    assert (window.minimumWidth(), window.minimumHeight()) == (
-        window.maximumWidth(),
-        window.maximumHeight(),
-    ) == (_COMPACT_WIDTH, _COMPACT_HEIGHT)
+    assert (window.minimumWidth(), window.maximumWidth()) == (
+        _COMPACT_WIDTH,
+        _COMPACT_WIDTH,
+    )
+    assert window.minimumHeight() == window.maximumHeight()
 
     # Back out and the ceiling lifts with the form: the full window resizes.
     window.full_view_button.click()
@@ -3747,7 +3752,7 @@ def test_switching_writes_the_form_choice_through_at_once(qtbot, tmp_path):
 
 
 def test_a_session_saved_as_compact_reopens_compact(qtbot):
-    from ui.main_window import MainWindow, _COMPACT_HEIGHT, _COMPACT_WIDTH
+    from ui.main_window import MainWindow, _COMPACT_WIDTH
 
     app_config = make_app_config()
     app_config.main_window.form = "compact"
@@ -3756,7 +3761,11 @@ def test_a_session_saved_as_compact_reopens_compact(qtbot):
 
     assert window._form == "compact"
     assert not window.log_view.isVisibleTo(window)
-    assert (window.width(), window.height()) == (_COMPACT_WIDTH, _COMPACT_HEIGHT)
+    assert (window.minimumWidth(), window.maximumWidth()) == (
+        _COMPACT_WIDTH,
+        _COMPACT_WIDTH,
+    )
+    assert window.minimumHeight() == window.maximumHeight()
 
 
 def test_maximized_waits_for_the_full_form_to_come_back(qtbot):
@@ -3939,3 +3948,91 @@ def test_the_walk_in_compact_runs_rows_mirrors_full_view(qtbot):
         window.process_panel.add_process_button,
     ):
         assert gone not in window._tab_stops
+
+
+def test_the_full_form_keeps_air_between_controls_and_border(qtbot):
+    """The central layout's default margins are the frame of air between the
+    controls and the window edge; zeroing them left the bottom row touching the
+    border, which read as a window losing its skin."""
+    from PySide6.QtCore import QPoint
+
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+
+    corner = window.close_button.mapTo(window, QPoint(0, 0))
+    assert corner.x() + window.close_button.width() <= window.width() - 2
+    assert corner.y() + window.close_button.height() <= window.height() - 2
+
+
+def test_compact_lamps_stand_three_times_the_text_height(qtbot):
+    """At text size the dot reads as a bullet point; scaled three times it reads
+    as the lamp it is -- and going back to words drops the scaling again."""
+    from PySide6.QtGui import QFontMetrics
+
+    from ui.main_window import MainWindow
+    from ui.tables import LAMP_DOT_SCALE
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    poll_statuses(window.services_panel, {"Spooler": ServiceStatus.RUNNING})
+    window.compact_button.click()
+
+    panel = window.services_panel
+    expected = QFontMetrics(panel.table.font()).height() * LAMP_DOT_SCALE
+    item = panel.table.item(0, _SERVICE_STATUS_COL)
+    assert item.font().pixelSize() == expected
+
+    window.full_view_button.click()
+    item = panel.table.item(0, _SERVICE_STATUS_COL)
+    assert item.text() == "Running"
+    assert item.font() == panel.table.font()
+
+
+def test_each_compact_list_is_captioned_once(qtbot):
+    """Both panels carry their caption inside themselves, so the compact page
+    adds none of its own -- otherwise every list is named twice in a row."""
+    from PySide6.QtWidgets import QLabel
+
+    from ui.main_window import MainWindow
+
+    window = MainWindow(make_app_config(), StubController(), QtLogEmitter())
+    qtbot.addWidget(window)
+    window.compact_button.click()
+
+    captions = [
+        label.text()
+        for label in window.compact_page.findChildren(QLabel)
+        if label.objectName() == "section_heading"
+    ]
+    assert sorted(captions) == ["Processes", "Services"]
+
+
+def test_the_compact_window_hugs_its_lists(qtbot, tmp_path):
+    """No constant height with dead space under short lists: collapsed content
+    sets the height, an unfolded group grows it, folding it back returns it."""
+    window, _, key = make_window_with_process(
+        qtbot, tmp_path, [_worker_instance(4812), _worker_instance(4813, create_time=1.0)]
+    )
+    qtbot.waitUntil(
+        lambda: window.process_panel.table.item(0, _PROCESS_STATUS_COL).text() == "Running",
+        timeout=2000,
+    )
+    window.show()
+    qtbot.waitExposed(window)
+
+    window.compact_button.click()
+    QApplication.processEvents()
+    hugged = window.height()
+
+    window.process_panel._on_toggle_group_clicked(key)
+    QApplication.processEvents()
+    unfolded = window.height()
+    assert unfolded > hugged
+
+    window.process_panel._on_toggle_group_clicked(key)
+    QApplication.processEvents()
+    assert window.height() == hugged

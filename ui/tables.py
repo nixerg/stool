@@ -2,7 +2,7 @@
 chrome that frames them."""
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPalette
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPalette
 from PySide6.QtWidgets import (
     QPushButton,
     QHeaderView,
@@ -51,9 +51,21 @@ QPushButton:focus:enabled {
 # mistake. Draggable after that.
 STATUS_COLUMN_WIDTH = 110
 
-# The compact window's status cell: one dot, centred in a column this wide.
+# The compact window's status cell: one dot, centred in a column wide enough
+# for it at its scaled-up size.
 STATUS_DOT = "\u25cf"
-LAMP_COLUMN_WIDTH = 28
+LAMP_COLUMN_WIDTH = 56
+
+# A lamp is drawn this many times the ordinary text height: at text size the dot
+# reads as a bullet point, not as a lamp.
+LAMP_DOT_SCALE = 3
+
+
+def lamp_font(font: QFont) -> QFont:
+    """The font for a status lamp: the dot glyph scaled up from `font`."""
+    scaled = QFont(font)
+    scaled.setPixelSize(max(1, QFontMetrics(font).height() * LAMP_DOT_SCALE))
+    return scaled
 
 
 def dimmed_color(color: QColor) -> QColor:

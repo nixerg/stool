@@ -62,11 +62,19 @@ _DEFAULT_TABLES_SPLIT_RATIO = (2, 1)
 # band stays 13px tall, which is enough of a target to drag.
 _TABLES_RULE_GAP = 6
 
-# The compact window's size, and it does not resize: a glance-and-act surface
-# whose lists scroll internally. Anything the user drags out of this would only
-# be a second geometry to remember alongside the full form's.
+# The compact window's width, and it does not resize: a glance-and-act surface.
+# Anything the user drags out of this would only be a second geometry to
+# remember alongside the full form's. The height is not a constant -- the
+# window hugs its two lists, however many collapsed rows they hold (see
+# _adjust_compact_height).
 _COMPACT_WIDTH = 430
-_COMPACT_HEIGHT = 600
+
+# A floor for that hug: an empty pair of lists still has to read as a window.
+_COMPACT_MIN_HEIGHT = 220
+
+# Headroom kept between the fitted compact height and the working screen's
+# bottom when an unfolded group would otherwise run off it.
+_COMPACT_SCREEN_SLACK = 60
 
 # Qt's ceiling for one widget dimension, used to lift the fixed-size compact
 # window's maximum back off on the way to the full form.
@@ -277,16 +285,16 @@ class MainWindow(QMainWindow):
         self.close_button = QPushButton("Close")
         self.close_button.setStyleSheet(CONTROL_BUTTON_STYLE)
         self.close_button.clicked.connect(self.close)
-        # After Close, in the corner: the way down to the small window sits
-        # where the eye already goes looking for a window's controls.
+        # Beside Close, not past it: the corner stays the window's exit, and the
+        # way down to the small window sits just inside it.
         self.compact_button = QPushButton("Compact")
         self.compact_button.setToolTip("Switch to the small window: both lists as lamps and buttons, nothing else")
         self.compact_button.setStyleSheet(CONTROL_BUTTON_STYLE)
         self.compact_button.clicked.connect(self._on_compact_clicked)
         log_row.addWidget(self.clear_log_button)
         log_row.addStretch()
-        log_row.addWidget(self.close_button)
         log_row.addWidget(self.compact_button)
+        log_row.addWidget(self.close_button)
 
         # Mirrors the table pane: the buttons that act on a pane live in it, so
         # they move with it when the split is dragged.
@@ -314,11 +322,12 @@ class MainWindow(QMainWindow):
 
         central = QWidget()
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(0, 0, 0, 0)
-        # The two forms are pages of one stack: the full form as built above, and
-        # the compact one the panels move into when it is switched to. Only the
-        # current page's controls exist as far as the keyboard walk is concerned;
-        # a stacked-away page is hidden, which the walk already skips.
+        # Default margins stay: they are the frame of air between the controls
+        # and the window border, and zeroing them left the bottom row touching
+        # the edge. The two forms are pages of one stack: the full form as built
+        # above, and the compact one the panels move into when it is switched
+        # to. Only the current page's controls exist as far as the keyboard walk
+        # is concerned; a stacked-away page is hidden, which the walk skips.
         self.mode_stack = QStackedWidget()
         full_page = QWidget()
         full_layout = QVBoxLayout(full_page)
@@ -336,22 +345,21 @@ class MainWindow(QMainWindow):
         self._sync_bulk_mirrors()
 
     def _build_compact_page(self) -> QWidget:
-        """The small window's shell: headings for the two lists, and the bottom
-        row of bulk icons and the way back.
+        """The small window's shell: the two panels' slots and the bottom row of
+        bulk icons and the way back.
 
-        The panels themselves are NOT placed here -- they still belong to the
-        full form's splitters until _enter_compact() moves them, so this page is
-        built once with gaps the panels slot into."""
+        No captions of its own: each panel already carries its heading inside
+        itself (the same one the full form shows), so a second pair here would
+        name each list twice. The panels themselves are NOT placed here -- they
+        still belong to the full form's splitters until _enter_compact() moves
+        them, so this page is built once with gaps the panels slot into."""
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(8, 4, 8, 8)
-        # Slots: heading, panel, heading, panel -- the panels land on the odd
-        # indices in _enter_compact.
-        layout.addWidget(section_heading("Services"))
-        layout.addWidget(section_heading("Processes"))
-        layout.addStretch()
-
+        # Slots: panel, panel -- the panels land on the first two indices in
+        # _enter_compact.
         bulk_row = QHBoxLayout()
+        bulk_row.setContentsMargins(0, 0, 0, 0)
         # The same glyphs the service rows carry, doing what the full form's
         # Stop All / Start All / Restart All buttons do -- through the panel's
         # public entry point, so every guard those buttons carry applies.
@@ -528,8 +536,8 @@ class MainWindow(QMainWindow):
                 *process.row_action_buttons(),
                 process.add_process_button,
                 self.clear_log_button,
-                self.close_button,
                 self.compact_button,
+                self.close_button,
                 self.stop_all_mirror_button,
                 self.start_all_mirror_button,
                 self.restart_all_mirror_button,
@@ -553,8 +561,10 @@ class MainWindow(QMainWindow):
         # Folding a group changes the rows without changing the data, so it
         # deliberately emits no `changed` -- but the buttons it adds and removes
         # still belong in the walk, and nothing else would retake the snapshot
-        # until the next poll happened to land.
+        # until the next poll happened to land. The compact window also hugs
+        # its rows, so a fold or unfold re-fits its height.
         self.process_panel.rows_changed.connect(self._refresh_tab_stops)
+        self.process_panel.rows_changed.connect(self._adjust_compact_height)
         return self.process_panel
 
     # -- switching forms --
@@ -599,22 +609,23 @@ class MainWindow(QMainWindow):
         self._full_splitter_sizes = self._valid_splitter_sizes(self.splitter)
         self._full_tables_splitter_sizes = self._valid_splitter_sizes(self.tables_splitter)
 
-        # Out of the splitters, into the compact page's slots: heading, panel,
-        # heading, panel.
+        # Out of the splitters, into the compact page's slots: panel, panel.
         self.services_panel.setParent(None)
         self.process_panel.setParent(None)
         layout = self.compact_page.layout()
-        layout.insertWidget(1, self.services_panel, 1)
-        layout.insertWidget(3, self.process_panel, 1)
+        layout.insertWidget(0, self.services_panel)
+        layout.insertWidget(1, self.process_panel)
 
         self.services_panel.set_compact(True)
         self.process_panel.set_compact(True)
 
         self.mode_stack.setCurrentWidget(self.compact_page)
         self._form = "compact"
-        # Fixed, not resizable: both lists scroll internally, and a dragged-out
-        # size would only be a second geometry to remember.
-        self.setFixedSize(_COMPACT_WIDTH, _COMPACT_HEIGHT)
+        # Fixed, not resizable -- but the height is the lists', not a constant:
+        # the window hugs its rows (see _adjust_compact_height). Row heights
+        # only answer truthfully once shown, so showEvent refines this.
+        self.setFixedWidth(_COMPACT_WIDTH)
+        self._adjust_compact_height()
         self._sync_bulk_mirrors()
         self._refresh_tab_stops()
         if persist:
@@ -675,6 +686,90 @@ class MainWindow(QMainWindow):
             # effect for this session, so say so and move on rather than
             # blocking the switch on persistence.
             _logger.warning("Could not save the window form: %s", exc)
+
+    # -- compact sizing --
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # The height taken at a startup entry into the compact form was an
+        # estimate: row heights only answer truthfully once the window exists
+        # on screen. Now they do.
+        if self._form == "compact":
+            self._adjust_compact_height()
+
+    def _adjust_compact_height(self) -> None:
+        """Fit the compact window's height to its two lists.
+
+        Collapsed content is what fits: one row per service, one per source,
+        plus the bulk row -- not a constant with room to spare under short
+        lists. Unfolding a group re-fits and grows (capped by the working
+        screen, since the lists scroll from there on); so does every poll that
+        lands while the compact form shows."""
+        if self._form != "compact":
+            return
+
+        screen = QApplication.primaryScreen()
+        ceiling = (
+            screen.availableGeometry().height() - _COMPACT_SCREEN_SLACK
+            if screen is not None
+            else _COMPACT_MIN_HEIGHT
+        )
+        content = self._layout_content_height(self.compact_page.layout())
+        self.setFixedHeight(max(_COMPACT_MIN_HEIGHT, min(content, ceiling)))
+
+    def _layout_content_height(self, layout) -> int:
+        """The pixel height `layout` needs given what is visible in it.
+
+        Measured rather than hinted where it matters: the tables are scroll
+        areas whose sizeHint says nothing about their rows, so their height is
+        summed from the rows themselves. Widgets that are hidden contribute
+        nothing -- and a sub-layout holding only hidden things contributes
+        nothing either, not even its margins -- and stretch spacers are ignored
+        outright. isHidden() semantics throughout: before the window is first
+        shown everything reports invisible, and the estimate this returns is
+        refined by showEvent."""
+        heights = []
+        for i in range(layout.count()):
+            item = layout.itemAt(i)
+            widget = item.widget()
+            if widget is not None:
+                if widget.isHidden():
+                    continue
+                heights.append(self._widget_height(widget))
+            elif item.layout() is not None:
+                nested = self._layout_content_height(item.layout())
+                if nested > 0:
+                    heights.append(nested)
+            # Spacers (the stretches) deliberately contribute nothing.
+        if not heights:
+            # Nothing visible lives here: not even this layout's own margins
+            # exist on screen.
+            return 0
+        margins = layout.contentsMargins()
+        total = margins.top() + margins.bottom() + sum(heights)
+        if len(heights) > 1:
+            spacing = layout.spacing()
+            total += (spacing if spacing >= 0 else 6) * (len(heights) - 1)
+        return total
+
+    def _widget_height(self, widget: QWidget) -> int:
+        """One widget's contribution: the two panels by their own layouts
+        (heading plus measured table), the tables by their rows, everything else
+        by its own hint."""
+        if widget is self.services_panel or widget is self.process_panel:
+            return self._layout_content_height(widget.layout())
+        for panel in (self.services_panel, self.process_panel):
+            if widget is panel.table:
+                table = widget
+                height = 2 * table.frameWidth()
+                header = table.horizontalHeader()
+                if not header.isHidden():
+                    height += header.height()
+                height += sum(
+                    table.rowHeight(row) for row in range(table.rowCount())
+                )
+                return height
+        return widget.sizeHint().height()
 
     def _restore_splitter_sizes(self, sizes: list[int] | None) -> None:
         if sizes is not None:
@@ -768,6 +863,8 @@ class MainWindow(QMainWindow):
         self._refresh_tab_stops()
         # A fresh reading may have crossed the line a bulk direction waits for.
         self._sync_bulk_mirrors()
+        # ...or changed how many rows the compact window hugs.
+        self._adjust_compact_height()
 
     # -- closing --
 

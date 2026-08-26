@@ -43,6 +43,7 @@ from ui.tables import (
     STATUS_DOT,
     elide_instead_of_wrapping,
     interactive_column_widths,
+    lamp_font,
     make_columns_resizable,
     pid_column_width,
     restore_column_widths,
@@ -302,6 +303,18 @@ class ServicesPanel(QWidget):
         ):
             widget.setVisible(not compact)
         self.table.horizontalHeader().setVisible(not compact)
+        # Rows grow with their tallest content while compact -- the lamps stand
+        # three times the text height -- and settle back to one even height on
+        # the way home.
+        if compact:
+            self.table.verticalHeader().setSectionResizeMode(
+                QHeaderView.ResizeMode.ResizeToContents
+            )
+        else:
+            self.table.verticalHeader().setSectionResizeMode(
+                QHeaderView.ResizeMode.Interactive
+            )
+            self.table.resizeRowsToContents()
         self.table.setColumnHidden(_STARTUP_COL, compact)
         self.table.setColumnHidden(_REMOVE_COL, compact)
 
@@ -627,13 +640,17 @@ class ServicesPanel(QWidget):
     def _paint_lamp(self, item: QTableWidgetItem, color: QColor, tooltip: str) -> None:
         item.setText(STATUS_DOT)
         item.setForeground(color)
+        # Scaled from the table's own font, never from the item's: the lamp is
+        # repainted every poll, and scaling an already-scaled font would grow
+        # it again each time.
+        item.setFont(lamp_font(self.table.font()))
         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         item.setToolTip(tooltip)
 
-    @staticmethod
-    def _paint_as_text(item: QTableWidgetItem) -> None:
+    def _paint_as_text(self, item: QTableWidgetItem) -> None:
         """Undo what a compact render left on the cell, so returning to the full
-        form does not inherit the lamp's centring and tooltip."""
+        form does not inherit the lamp's centring, tooltip or giant glyph."""
+        item.setFont(self.table.font())
         item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         item.setToolTip("")
 
