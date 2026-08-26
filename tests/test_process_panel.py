@@ -117,21 +117,21 @@ def reveal_visible(panel, row):
 
 
 def toggle_visible(panel, row):
-    return panel.group_toggle_visible(row)
+    return panel.group_count_visible(row)
 
 
 def click_toggle(panel, row=0):
-    """Fold or unfold a source's group by clicking the painted toggle the way a
-    mouse would -- press and release inside its zone on the viewport -- so the
-    tests go through the panel's real input path rather than poking
-    `_expanded`."""
+    """Fold or unfold a source's group by clicking its instance count the way a
+    mouse would -- one press and release inside the count's zone on the
+    viewport -- so the tests go through the panel's real input path rather than
+    poking `_expanded`."""
     from PySide6.QtTest import QTest
 
     QTest.mouseClick(
         panel.table.viewport(),
         Qt.MouseButton.LeftButton,
         Qt.KeyboardModifier.NoModifier,
-        panel.group_toggle_rect(row).center(),
+        panel.group_count_rect(row).center(),
     )
 
 
@@ -227,50 +227,105 @@ def test_placeholder_and_single_instance_groups_offer_no_toggle(tmp_path):
     assert toggle_visible(panel, 1) is False
 
 
-def test_the_group_toggle_is_painted_ahead_of_the_name(tmp_path):
-    """Left of the name, where a tree puts its twisty. The glyph is drawn by the
-    delegate into a fixed zone rather than laid over the cell as a widget -- a
-    widget-owned index is one Qt refuses to edit in place -- so its rectangle
-    is measured against the same inset the text starts at."""
-    from ui.process_panel import _NAME_TEXT_INSET
+def test_a_source_running_several_instances_counts_them_beside_its_name(tmp_path):
+    """The count is the whole mark. Nothing is drawn ahead of the name and no
+    zone is reserved there: a source running more than one copy of itself says
+    how many after its name, and that count is what folds and unfolds it."""
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+
+    assert panel.group_count_text(0) == "(2)"
+    # The item keeps the clean display name: the count is painted after it, so
+    # the rename editor never opens with the count in the box and no commit
+    # path has to strip it back off.
+    assert panel.table.item(0, _NAME_COL).text() == "Sim Worker"
+
+    rect = panel.group_count_rect(0)
+    cell = panel.table.visualItemRect(panel.table.item(0, _NAME_COL))
+    assert rect is not None
+    # After the name, not ahead of it, and inside the cell it belongs to.
+    assert rect.left() > cell.left()
+    assert rect.right() <= cell.right()
+
+
+def test_the_count_is_drawn_and_the_name_starts_flush(tmp_path):
+    """Geometry agreeing with itself is not proof anything reached the screen.
+    This renders the viewport: ink lands inside the count's own rectangle, and
+    the name now starts at the very left of its cell -- the zone the glyph used
+    to reserve ahead of it is gone, not merely unpainted."""
+    from PySide6.QtGui import QImage
+
+    def ink(image, rect):
+        return sum(
+            image.pixelColor(x, y).name() != "#ffffff"
+            for x in range(max(0, rect.left()), min(image.width(), rect.right() + 1))
+            for y in range(max(0, rect.top()), min(image.height(), rect.bottom() + 1))
+        )
 
     panel = make_panel(tmp_path)
     panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
 
-    rect = panel.group_toggle_rect(0)
-    assert rect is not None
-    assert rect.left() >= 0 and rect.right() <= _NAME_TEXT_INSET
+    viewport = panel.table.viewport()
+    image = QImage(viewport.size(), QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.white)
+    viewport.render(image)
+
+    assert ink(image, panel.group_count_rect(0)) > 0, "the count was not drawn"
+
+    # The name's first glyph, within a few pixels of the cell's left edge --
+    # where the old reserved zone kept it from ever starting.
+    cell = panel.table.visualItemRect(panel.table.item(0, _NAME_COL))
+    flush = cell.adjusted(0, 0, -(cell.width() - 8), 0)
+    assert ink(image, flush) > 0, "the name is still inset"
 
 
-def test_rows_without_a_toggle_keep_the_reserved_zone(tmp_path):
-    """Placeholder and single-instance rows draw no toggle, but every row's text
-    carries the same delegate inset, so names never slide between rows
-    depending on what the last poll brought."""
+def test_the_count_follows_what_the_last_poll_found(tmp_path):
+    """It is a readout of the group, not a label written once: instances coming
+    and going move the number the same poll that moves the rows."""
+    panel = make_panel(tmp_path)
+    panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
+    assert panel.group_count_text(0) == "(2)"
+
+    panel.apply_poll({WORKER_KEY: [
+        instance(4812, create_time=1.0),
+        instance(5104, create_time=2.0),
+        instance(6120, create_time=3.0),
+    ]})
+    assert panel.group_count_text(0) == "(3)"
+
+
+def test_a_lone_instance_is_not_counted(tmp_path):
+    """One is not a group. A placeholder and a single instance carry no count,
+    and nothing at the end of their name answers a click -- there is nothing
+    there to fold."""
     from ui.process_panel import _NameCellDelegate
 
     panel = make_panel(tmp_path)
     panel.apply_poll({WORKER_KEY: []})
 
-    assert panel.group_toggle_visible(0) is False
+    assert panel.group_count_text(0) is None
+    assert panel.group_count_visible(0) is False
+    assert panel.group_count_rect(0) is None
     assert isinstance(panel.table.itemDelegateForColumn(_NAME_COL), _NameCellDelegate)
 
+    panel.apply_poll({WORKER_KEY: [instance(4812)]})
+    assert panel.group_count_visible(0) is False
 
-def test_a_double_click_past_the_toggle_still_renames_in_place(qtbot, tmp_path):
-    """The toggle is painted, so the name item underneath stays untouched and
-    editable -- this pins that the delegate has not regressed the established
-    double-click rename, and that the editor opens inset, lined up with the
-    text it edits instead of reaching under the toggle zone."""
+
+def test_a_double_click_on_the_name_still_renames_in_place(qtbot, tmp_path):
+    """The count is painted, so the name item underneath stays untouched and
+    editable -- this pins that dropping the glyph and the zone it reserved has
+    not regressed the established double-click rename, and that the editor now
+    opens flush with the text it edits."""
     from PySide6.QtCore import QPoint
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QLineEdit
-
-    from ui.process_panel import _NAME_TEXT_INSET
 
     panel = make_panel(tmp_path)
     qtbot.addWidget(panel)
 
     rect = panel.table.visualItemRect(panel.table.item(0, _NAME_COL))
-    pos = QPoint(rect.left() + _NAME_TEXT_INSET + 8, rect.center().y())
+    pos = QPoint(rect.left() + 8, rect.center().y())
     # A real double click is two clicks: Qt delivers press, release, then the
     # double click -- sending only the last never starts an edit.
     QTest.mousePress(panel.table.viewport(), Qt.MouseButton.LeftButton,
@@ -282,11 +337,11 @@ def test_a_double_click_past_the_toggle_still_renames_in_place(qtbot, tmp_path):
 
     editor = panel.table.findChild(QLineEdit)
     assert editor is not None
-    assert editor.geometry().left() >= _NAME_TEXT_INSET
+    assert editor.geometry().left() == rect.left()
 
 
-def test_a_double_click_on_the_toggle_never_opens_the_editor(tmp_path):
-    """The glyph owns its clicks: the full double-click sequence over it folds
+def test_a_double_click_on_the_count_never_opens_the_editor(tmp_path):
+    """The count owns its clicks: the full double-click sequence over it folds
     and unfolds the group without any of it landing on the table as an edit
     request on the name beside it."""
     from PySide6.QtTest import QTest
@@ -294,7 +349,7 @@ def test_a_double_click_on_the_toggle_never_opens_the_editor(tmp_path):
 
     panel = make_panel(tmp_path)
     panel.apply_poll({WORKER_KEY: [instance(4812, create_time=1.0), instance(5104, create_time=2.0)]})
-    center = panel.group_toggle_rect(0).center()
+    center = panel.group_count_rect(0).center()
 
     # press, release, press, double click, release -- what a real fast
     # double click delivers.
@@ -310,7 +365,7 @@ def test_a_double_click_on_the_toggle_never_opens_the_editor(tmp_path):
                        Qt.KeyboardModifier.NoModifier, center)
 
     assert panel.table.findChild(QLineEdit) is None
-    # Two presses over the glyph: expanded, then folded back.
+    # Two presses over the count: expanded, then folded back.
     assert panel.table.rowCount() == 1
 
 
@@ -748,8 +803,8 @@ def test_folding_a_group_reports_the_rows_changed_without_asking_for_a_poll(tmp_
     assert rows == [1]
 
 
-def test_only_a_left_click_works_the_group_toggle(tmp_path):
-    """The toggle is a button in everything but construction, and every real
+def test_only_a_left_click_works_the_group_count(tmp_path):
+    """The count is a button in everything but construction, and every real
     button in these tables answers the left button alone. Reading the press
     without checking which button sent it let a right-click -- a context-menu
     gesture -- fold the group under the pointer."""
@@ -765,7 +820,7 @@ def test_only_a_left_click_works_the_group_toggle(tmp_path):
         panel.table.viewport(),
         Qt.MouseButton.RightButton,
         Qt.KeyboardModifier.NoModifier,
-        panel.group_toggle_rect(0).center(),
+        panel.group_count_rect(0).center(),
     )
 
     assert panel.table.rowCount() == 1

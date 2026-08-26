@@ -29,8 +29,8 @@ Under the log, **Clear** empties the view — the log file itself is never touch
 **Compact**, in the bottom right corner of the full window, folds everything
 down into a small fixed-size window: the two lists only. Each service row is
 its name, a status lamp and kill/stop/start/restart buttons; each process row
-is name, lamp and kill, and groups unfold through the branch button ahead of
-the name exactly as they do in the full window. Below the lists sit Stop All /
+is name, lamp and kill, and groups unfold through the instance count after the
+name exactly as they do in the full window. Below the lists sit Stop All /
 Start All / Restart All as icons — the same glyphs the service rows carry, with
 the same confirmations and greying rules — and **Full view** beside them
 switches back.
@@ -294,7 +294,7 @@ stopping the walk. The log view is read-only, so it is not a stop of the walk:
 a document that shows no clear selection would read as landing on nothing;
 clicked into anyway, Tab still moves on instead of being eaten. Esc drops the
 selection entirely, and the next Tab starts from the top again — Esc inside an
-open rename box still cancels the rename as usual. The groups' unfold toggle in
+open rename box still cancels the rename as usual. The groups' instance count in
 the process table remains the one pointer-only control.
 
 ## Watching processes
@@ -311,21 +311,26 @@ nothing running does not disappear: it keeps a single row reading `Not exist`,
 so a program you are watching precisely because it should be up is still visible
 when it is not.
 
-When more than one instance of a source is running, a branch button appears in
-the name cell, ahead of the name — where a tree puts its twisty. Clicking it
-unfolds the group to one row per instance, oldest first; clicking again folds it
-back to the oldest alone. The unfolding lasts this session only — it is how you
-are looking at the list, not a setting — and it folds itself back up if the
-instances drop to one, since an expanded view of a single process would have
-nothing left to show.
+When more than one instance of a source is running, the count appears after its
+name — `Sim Worker (4)`, dimmed against the name itself. A single click on that
+count unfolds the group to one row per instance, oldest first; clicking it again
+folds the group back to the oldest alone. The count is a readout, not a label:
+it follows what the last poll found, so instances coming and going move the
+number on the same poll that moves the rows. The unfolding lasts this session
+only — it is how you are looking at the list, not a setting — and it folds
+itself back up if the instances drop to one, since an expanded view of a single
+process would have nothing left to show.
 
-Only the group's first row carries the source-level things — the branch button
-ahead of the name, the trash button, the folder button, and the double-click
-rename. The rows below it show a blank name, which is what makes the grouping
-readable without a separator, and their PID and kill button are their own: any
-instance can be killed individually, folded away or not. Rows without a toggle
-keep its space reserved, so every name starts from the same offset and nothing
-slides when groups appear or fold.
+A source running one instance shows no count, and nothing at the end of its name
+answers a click: one is not a group, so there is nothing there to fold.
+
+Only the group's first row carries the source-level things — the count after the
+name, the trash button, the folder button, and the double-click rename. The rows
+below it show a blank name, which is what makes the grouping readable without a
+separator, and their PID and kill button are their own: any instance can be
+killed individually, folded away or not. The count is the only thing the click
+falls on: a double click anywhere else in the name cell still opens the rename
+box, exactly as it does on a source with no group at all.
 
 While collapsed, the row follows the group's oldest survivor: if the instance
 shown exits, the next-oldest takes its place on the same row, name and buttons
@@ -362,7 +367,7 @@ running on the machine, one row per process, with its name, PID and path.
 What it adds, though, is the *executable*. Pressing **Add all** over fourteen
 `chrome.exe` rows adds one entry, not fourteen — the fourteen rows are fourteen
 instances of one thing to watch, and once it is added they come back as one
-collapsed row that unfolds to fourteen when its branch button is clicked.
+collapsed row that unfolds to fourteen when its count is clicked.
 **Add** adds the executable behind the selected row.
 
 Processes whose path Windows will not disclose are listed greyed out and cannot

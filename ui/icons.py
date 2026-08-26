@@ -45,8 +45,6 @@ _FILES = {
     "dismiss": "close.png",
     "remove": "trash.png",
     "folder": "folder.png",
-    "branch_open": "branch-open.png",
-    "branch_closed": "branch-closed.png",
 }
 
 

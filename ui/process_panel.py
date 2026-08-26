@@ -10,7 +10,7 @@ import subprocess
 from typing import Optional
 
 from PySide6.QtCore import QRect, QEvent, Qt, Signal
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QStyle,
     QStyleOptionViewItem,
     QStyledItemDelegate,
     QTableWidget,
@@ -51,7 +52,6 @@ from ui.tables import (
     row_icon_button,
     section_heading,
     set_item_text_silently,
-    tinted_icon,
     left_border_header,
 )
 from worker import ActionWorker
@@ -74,10 +74,10 @@ _COLLAPSE_TOOLTIP = "Show only the oldest instance"
 # shrinks to exactly the button and the insets either side of it.
 _COMPACT_PID_COLUMN_WIDTH = ROW_BUTTON_SIZE + 2 * ROW_BUTTON_GAP
 
-# What the name cell keeps for the group toggle: gap, glyph, gap. The delegate
-# starts the name text -- and the rename editor -- this far in, on every row,
-# whether or not that row currently shows a toggle.
-_NAME_TEXT_INSET = 2 * ROW_BUTTON_GAP + ROW_BUTTON_SIZE
+# The space between a name and the instance count drawn after it. Wide enough
+# that the count reads as its own mark rather than part of the name, narrow
+# enough that it still reads as belonging to that name.
+_COUNT_GAP = 6
 
 # A row is identified by its source and the PID in it; None is the placeholder.
 RowKey = tuple[str, Optional[int]]
@@ -104,48 +104,54 @@ def reveal_in_explorer(path: str) -> None:
 
 
 class _NameCellDelegate(QStyledItemDelegate):
-    """Starts the name text clear of the toggle zone, and paints the toggle.
+    """Paints a group's instance count after its name.
 
-    The zone is reserved on every row -- not only rows showing a toggle -- so
-    the name starts from one offset no matter what the last poll brought, and
-    the rename editor is shaped to match. The toggle itself is drawn rather
-    than being a widget: a cell widget on the name column would make Qt refuse
-    to open the in-place rename editor at all, since a widget-owned index is
-    not editable. Input for the drawn control is answered by the panel's
-    viewport event filter."""
+    The count is drawn rather than being a widget: a cell widget on the name
+    column would make Qt refuse to open the in-place rename editor at all,
+    since a widget-owned index is not editable. Input for the drawn control is
+    answered by the panel's viewport event filter.
+
+    Nothing is reserved ahead of the name. The count says a group is there, and
+    where it sits depends on the name it follows -- so the panel owns the
+    geometry (`group_count_rect`) and this only draws where it is told, which
+    is what keeps clicks landing exactly on what is painted."""
 
     HOVER_TINT = QColor(127, 127, 127, 60)
 
     def __init__(self, panel):
         super().__init__(panel)
         self._panel = panel
-        self._glyphs: dict[str, QIcon] = {}
-
-    def _glyph(self, state: str) -> QIcon:
-        if state not in self._glyphs:
-            self._glyphs[state] = tinted_icon(self._panel, state)
-        return self._glyphs[state]
 
     def paint(self, painter, option, index) -> None:
         row = index.row()
-        rect = self._panel.group_toggle_rect(row)
-        if rect is not None:
-            # The hover tint is what says the glyph is clickable, matching the
-            # stylesheet the real row buttons get.
-            if self._panel._hover == (row, True):
-                painter.fillRect(rect, self.HOVER_TINT)
-            expanded = self._panel._rows[row][0] in self._panel._expanded
-            self._glyph("branch_open" if expanded else "branch_closed").paint(
-                painter, rect, Qt.AlignmentFlag.AlignCenter
-            )
-        option = QStyleOptionViewItem(option)
-        option.rect.adjust(_NAME_TEXT_INSET, 0, 0, 0)
-        super().paint(painter, option, index)
+        rect = self._panel.group_count_rect(row)
+        if rect is None:
+            super().paint(painter, option, index)
+            return
 
-    def updateEditorGeometry(self, editor, option, index) -> None:
-        option = QStyleOptionViewItem(option)
-        option.rect.adjust(_NAME_TEXT_INSET, 0, 0, 0)
-        super().updateEditorGeometry(editor, option, index)
+        # The name first, in the width the count leaves it: handing Qt the
+        # narrowed rect is what makes it elide a long name *before* the count
+        # rather than over it.
+        name_option = QStyleOptionViewItem(option)
+        name_option.rect.adjust(0, 0, -(rect.width() + _COUNT_GAP), 0)
+        super().paint(painter, name_option, index)
+
+        # The hover tint is what says the count is clickable, matching the
+        # stylesheet the real row buttons get.
+        if self._panel._hover == (row, True):
+            painter.fillRect(rect, self.HOVER_TINT)
+        painter.save()
+        # Dimmed against the name: a readout of the group, not part of what the
+        # user named it.
+        color = QColor(option.palette.color(QPalette.ColorRole.Text))
+        color.setAlpha(150)
+        painter.setPen(color)
+        painter.drawText(
+            rect,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            self._panel.group_count_text(row),
+        )
+        painter.restore()
 
 
 class ProcessPanel(QWidget):
@@ -290,8 +296,8 @@ class ProcessPanel(QWidget):
         The compact window shows each source as name, status lamp and kill
         button only: no PID readout (the kill button keeps its cell), no folder
         or trash buttons, and none of the chrome -- Add Process and the column
-        headings. Grouping is untouched: the painted branch toggle still folds
-        and unfolds, exactly as in the full form."""
+        headings. Grouping is untouched: the painted instance count still folds
+        and unfolds on a click, exactly as in the full form."""
         if compact == self._compact:
             return
 
@@ -473,33 +479,60 @@ class ProcessPanel(QWidget):
                 return proc
         return None
 
-    def group_toggle_rect(self, row: int) -> QRect | None:
-        """The painted group toggle's rectangle in viewport coordinates, or None
-        when this row offers no toggle.
+    def group_count_text(self, row: int) -> str | None:
+        """The instance count drawn after this row's name, or None when the row
+        carries none.
 
-        The rule lives here rather than in the painter so clicks and tooltips
-        answer exactly what is drawn: only a group's main row carries it, and
-        only when more than one instance is running -- a lone instance or a
-        placeholder offers no expansion."""
+        The rule lives here rather than in the painter so paint, clicks and
+        tooltips all answer the same question: only a group's main row counts,
+        and only when more than one instance is running -- a lone instance or a
+        placeholder is a name and nothing else."""
         if not 0 <= row < len(self._rows):
             return None
         source_path, _ = self._rows[row]
         if not self._is_first_of_group(row):
             return None
-        if len(self._groups.get(source_path, [])) < 2:
+        running = len(self._groups.get(source_path, []))
+        if running < 2:
             return None
-        cell = self.table.visualItemRect(self.table.item(row, _NAME_COL))
+        return f"({running})"
+
+    def group_count_rect(self, row: int) -> QRect | None:
+        """Where that count is painted, in viewport coordinates -- and so the
+        zone a click has to land in to fold or unfold the group.
+
+        Measured from the name it follows, which means measuring the name as it
+        is actually drawn: elided to whatever the count leaves it. Computing
+        against the untruncated name would put the zone off the end of a long
+        row, where the pointer can never reach it."""
+        text = self.group_count_text(row)
+        if text is None:
+            return None
+        item = self.table.item(row, _NAME_COL)
+        cell = self.table.visualItemRect(item)
+        metrics = self.table.fontMetrics()
+        width = metrics.horizontalAdvance(text)
+        # The margin Qt's own item painter starts text at; the delegate hands it
+        # the same rect, so the two agree by construction.
+        margin = (
+            self.table.style().pixelMetric(
+                QStyle.PixelMetric.PM_FocusFrameHMargin, None, self.table
+            )
+            + 1
+        )
+        available = cell.width() - 2 * margin - width - _COUNT_GAP
+        shown = metrics.elidedText(item.text(), Qt.TextElideMode.ElideRight, available)
         return QRect(
             # Measured from the cell, not the viewport: the two agree only while
             # the name column is the leftmost one and nothing scrolls sideways.
-            cell.left() + ROW_BUTTON_GAP,
-            cell.center().y() - ROW_BUTTON_SIZE // 2,
-            ROW_BUTTON_SIZE,
-            ROW_BUTTON_SIZE,
+            cell.left() + margin + metrics.horizontalAdvance(shown) + _COUNT_GAP,
+            cell.top(),
+            width,
+            cell.height(),
         )
 
-    def group_toggle_visible(self, row: int) -> bool:
-        return self.group_toggle_rect(row) is not None
+    def group_count_visible(self, row: int) -> bool:
+        return self.group_count_rect(row) is not None
 
     def eventFilter(self, obj, event) -> bool:
         """Answers input for the painted name-cell toggle: presses toggle the
@@ -515,7 +548,7 @@ class ProcessPanel(QWidget):
             # the item's own tooltip -- the configured path -- must keep working.
             pos = event.pos()
             row = self.table.rowAt(pos.y())
-            rect = self.group_toggle_rect(row) if row >= 0 else None
+            rect = self.group_count_rect(row) if row >= 0 else None
             if rect is not None and rect.contains(pos):
                 expanded = self._rows[row][0] in self._expanded
                 QToolTip.showText(
@@ -536,7 +569,7 @@ class ProcessPanel(QWidget):
 
         position = event.position().toPoint()
         row = self.table.rowAt(position.y())
-        rect = self.group_toggle_rect(row) if row >= 0 else None
+        rect = self.group_count_rect(row) if row >= 0 else None
         on_toggle = rect is not None and rect.contains(position)
 
         if (
